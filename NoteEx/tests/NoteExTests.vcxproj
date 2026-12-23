@@ -74,6 +74,7 @@
     <ClInclude Include="harness\include\pynote\harness\rich_edit_p1_probe.h" />
     <ClInclude Include="harness\include\pynote\harness\win32_harness.h" />
     <ClInclude Include="unit\backup_test_support.h" />
+    <ClInclude Include="unit\legacy_split_graph_support.h" />
     <ClInclude Include="..\platform\include\pynote\platform\win32_device_settings.h" />
     <ClInclude Include="..\platform\include\pynote\platform\win32_file_binding_support.h" />
     <ClInclude Include="..\platform\include\pynote\platform\win32_file_system.h" />
@@ -132,6 +133,11 @@
     <ClCompile Include="unit\win32_single_instance_test.cpp" />
     <ClCompile Include="unit\win32_single_instance_open_file_test.cpp" />
     <ClCompile Include="unit\window_lifecycle_test.cpp" />
+    <ClCompile Include="unit\backup_port_test.cpp" />
+    <ClCompile Include="unit\database_port_test.cpp" />
+    <ClCompile Include="unit\repositories_port_test.cpp" />
+    <ClCompile Include="unit\storage_concurrency_port_test.cpp" />
+    <ClCompile Include="unit\file_binding_service_port_test.cpp" />
     <!-- platform 계층은 별도 프로젝트가 아니라 소유 경계다. 필요한 프로젝트가 직접 컴파일한다
          (하네스 소스와 같은 방식). -->
     <ClCompile Include="..\platform\src\win32_file_system.cpp" />

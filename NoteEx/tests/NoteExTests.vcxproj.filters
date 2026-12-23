@@ -34,6 +34,9 @@
     <ClInclude Include="unit\backup_test_support.h">
       <Filter>단위 시험</Filter>
     </ClInclude>
+    <ClInclude Include="unit\legacy_split_graph_support.h">
+      <Filter>단위 시험</Filter>
+    </ClInclude>
     <ClInclude Include="..\platform\include\pynote\platform\win32_device_settings.h">
       <Filter>플랫폼</Filter>
     </ClInclude>
@@ -202,6 +205,21 @@
       <Filter>단위 시험</Filter>
     </ClCompile>
     <ClCompile Include="unit\window_lifecycle_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\backup_port_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\database_port_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\repositories_port_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\storage_concurrency_port_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\file_binding_service_port_test.cpp">
       <Filter>단위 시험</Filter>
     </ClCompile>
     <ClCompile Include="..\platform\src\win32_file_binding_support.cpp">
