@@ -1,0 +1,4 @@
+{
+    // docs/ 는 .gitignore 로 제외된 별도 저장소다. 소스 제어 보기에 변경 목록이 섞이지 않게 숨긴다.
+    "git.ignoredRepositories": ["docs"]
+}
