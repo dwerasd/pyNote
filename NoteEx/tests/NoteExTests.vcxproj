@@ -138,6 +138,11 @@
     <ClCompile Include="unit\repositories_port_test.cpp" />
     <ClCompile Include="unit\storage_concurrency_port_test.cpp" />
     <ClCompile Include="unit\file_binding_service_port_test.cpp" />
+    <ClCompile Include="unit\purge_service_port_test.cpp" />
+    <ClCompile Include="unit\history_service_port_test.cpp" />
+    <ClCompile Include="unit\card_restore_port_test.cpp" />
+    <ClCompile Include="unit\document_service_test.cpp" />
+    <ClCompile Include="unit\purge_atomicity_test.cpp" />
     <!-- platform 계층은 별도 프로젝트가 아니라 소유 경계다. 필요한 프로젝트가 직접 컴파일한다
          (하네스 소스와 같은 방식). -->
     <ClCompile Include="..\platform\src\win32_file_system.cpp" />

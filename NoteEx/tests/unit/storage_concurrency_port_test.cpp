@@ -1,6 +1,7 @@
 ﻿#include "backup_test_support.h"
 
 #include "pynote/core/application/card_service.h"
+#include "pynote/core/application/history_service.h"
 #include "pynote/core/domain/events.h"
 #include "pynote/core/domain/paragraph_parser.h"
 
@@ -146,6 +147,40 @@ namespace
 	}
 }
 
+// 대응 원본: tests/integration/test_storage_concurrency.py::test_history_restore_rejects_base_changed_by_separate_connection
+TEST_CASE("PLAN-W1-0021 history restore rejects base changed by separate connection", "[store][storage][PLAN-W1-0021]")
+{
+	C_FIXTURE Fixture("p0021");
+	const std::vector<domain::S_CARD> Cards = create_cards(Fixture, { u8s(u8"복구 대상") });
+	const domain::S_CARD Initial = Cards[0];
+	const domain::S_CARD Current = commit_body(
+		Fixture.Db(), Fixture.Repo(), Initial.sId, u8s(u8"현재 본문"), "before-restore");
+
+	storage::C_DATABASE Other;
+	REQUIRE(Other.Open(Fixture.Path()));
+	storage::C_REPOSITORIES OtherRepositories(Other);
+
+	// 원본처럼 경쟁 커밋을 주입된 시계 안에서 낸다.
+	application::C_HISTORY_SERVICE History(
+		Fixture.Db(), Fixture.Repo(),
+		[&]()
+		{
+			commit_body(Other, OtherRepositories, Current.sId, u8s(u8"경쟁 저장"), "restore-race");
+			return(std::int64_t{ 20000 });
+		},
+		sequential_ids("restore"));
+
+	application::S_RESTORE_RESULT Result;
+	REQUIRE(History.Restore(Initial.sId, Initial.sCurrentRevisionId.value_or(""), &Result)
+		== application::E_HISTORY_RESULT::Conflict);
+	REQUIRE(Fixture.Db().LastError().rfind("복구 기준", 0) == 0);
+
+	domain::S_CARD Stored;
+	REQUIRE(Fixture.Repo().GetCard(Initial.sId, &Stored) == storage::E_REPO_RESULT::Ok);
+	REQUIRE(Stored.sBody == u8s(u8"경쟁 저장"));
+	REQUIRE_FALSE(has_event(Fixture, Initial.sDocumentId, domain::E_EVENT_TYPE::Restore));
+}
+
 // 대응 원본: tests/integration/test_storage_concurrency.py::test_move_rejects_base_changed_by_separate_connection
 TEST_CASE("PLAN-W1-0022 move rejects base changed by separate connection", "[store][storage][PLAN-W1-0022]")
 {
@@ -173,6 +208,7 @@ TEST_CASE("PLAN-W1-0022 move rejects base changed by separate connection", "[sto
 
 	domain::S_CARD Moved;
 	REQUIRE(Service.MoveCard(Second.sId, First.sId, &Moved) == application::E_CARD_SERVICE_RESULT::Conflict);
+	REQUIRE(Fixture.Db().LastError().find("이동 기준") != std::string::npos);
 	REQUIRE(nClockCalls == 1);
 
 	std::vector<domain::S_CARD> Active;
@@ -207,8 +243,9 @@ TEST_CASE("PLAN-W1-0023 empty cleanup delete rejects concurrent nonempty commit"
 	domain::S_CARD Deleted;
 	REQUIRE(Service.SoftDelete(Empty.sId, Empty.sCurrentRevisionId, true, std::nullopt, &Deleted)
 		== application::E_CARD_SERVICE_RESULT::Conflict);
-	// 원본은 문구("삭제 기준 리비전")로 거절 사유가 리비전임을 확인한다. 이식본은 문구가 없으므로
-	// 빈 본문 조건을 끈 채로도 같은 낡은 기준이 거절되는 것으로 사유를 가른다.
+	// 원본처럼 문구로 거절 사유가 빈 본문 조건이 아니라 리비전임을 확인한다.
+	REQUIRE(Fixture.Db().LastError().find("삭제 기준 리비전") != std::string::npos);
+	// 빈 본문 조건을 끈 채로도 같은 낡은 기준이 거절된다.
 	REQUIRE(Service.SoftDelete(Empty.sId, Empty.sCurrentRevisionId, false, std::nullopt, &Deleted)
 		== application::E_CARD_SERVICE_RESULT::Conflict);
 
