@@ -98,6 +98,7 @@
 	<ClInclude Include="..\NoteEx\CThreadModalGuard.h" />
 	<ClInclude Include="..\NoteEx\CImportDialog.h" />
 	<ClInclude Include="..\NoteEx\CTextEditor.h" />
+	<ClInclude Include="..\NoteEx\CTextEditorUia.h" />
 	<ClInclude Include="..\NoteEx\CEditorDropTarget.h" />
 	<ClInclude Include="..\NoteEx\CFindBar.h" />
   </ItemGroup>
@@ -221,6 +222,8 @@
 	<ClCompile Include="unit\import_history_search_port_test.cpp" />
 	<ClCompile Include="unit\drop_import_executor_test.cpp" />
 	<ClCompile Include="harness\src\import_dialog_test.cpp" />
+	<ClCompile Include="..\NoteEx\CTextEditorUia.cpp" />
+	<ClCompile Include="harness\src\w5_a11y_test.cpp" />
 	<ClCompile Include="..\NoteEx\CEditorDropTarget.cpp" />
 	<ClCompile Include="harness\src\w5_drop_test.cpp" />
 	<ClCompile Include="..\NoteEx\CFindBar.cpp" />

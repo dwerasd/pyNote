@@ -1,5 +1,6 @@
 ﻿#include "CTextEditor.h"
 #include "CEditorDropTarget.h"
+#include "CTextEditorUia.h"
 
 #include <uiautomation.h>
 #include <windowsx.h>
@@ -37,7 +38,8 @@ namespace
 	constexpr UINT_PTR EDITOR_DRAG_TIMER_ID = 2;
 	constexpr UINT EDITOR_DRAG_SCROLL_MS = 50;
 	constexpr wchar_t EDITOR_PLACEHOLDER[] = L"내용을 입력하면 새 카드가 만들어집니다.";
-	constexpr wchar_t EDITOR_ACCESSIBLE_NAME[] = L"본문 편집기";
+	// 재변환에 싣는 앞뒤 문맥(UTF-16 단위). 선택·낱말이 이보다 길면 옆 글자만 대상으로 한다.
+	constexpr std::size_t EDITOR_RECONVERT_CONTEXT = 1024;
 
 	std::u16string to_u16(std::wstring_view _sText)
 	{
@@ -209,146 +211,6 @@ namespace
 		}
 		return(nEnd);
 	}
-
-	// WM_GETOBJECT 마다 새로 만든다. 원시 포인터 대신 공유 원자 플래그를 들어 창이 죽은 뒤의
-	// 참조가 nullptr 을 읽는다(C_CARD_LIST 제공자와 같은 규칙).
-	class C_TEXT_EDITOR_UIA_PROVIDER final : public IRawElementProviderSimple, public IValueProvider
-	{
-	public:
-		explicit C_TEXT_EDITOR_UIA_PROVIDER(std::shared_ptr<std::atomic<C_TEXT_EDITOR*>> _pLiveness)
-			: m_pLiveness(std::move(_pLiveness)) {}
-
-		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID _Riid, void** _ppObject) override
-		{
-			if (!_ppObject) { return(E_POINTER); }
-			*_ppObject = nullptr;
-			if (_Riid == IID_IUnknown || _Riid == __uuidof(IRawElementProviderSimple))
-			{
-				*_ppObject = static_cast<IRawElementProviderSimple*>(this);
-			}
-			else if (_Riid == __uuidof(IValueProvider))
-			{
-				*_ppObject = static_cast<IValueProvider*>(this);
-			}
-			else
-			{
-				return(E_NOINTERFACE);
-			}
-			this->AddRef();
-			return(S_OK);
-		}
-		ULONG STDMETHODCALLTYPE AddRef() override { return(++m_nReference); }
-		ULONG STDMETHODCALLTYPE Release() override
-		{
-			const ULONG nLeft = --m_nReference;
-			if (nLeft == 0) { delete this; }
-			return(nLeft);
-		}
-		HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* _pOptions) override
-		{
-			if (!_pOptions) { return(E_POINTER); }
-			// UseComThreading 이 없으면 값 조회·설정이 UI 스레드 밖에서 온다.
-			*_pOptions = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading);
-			return(S_OK);
-		}
-		HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID _nPatternId, IUnknown** _ppOut) override
-		{
-			if (!_ppOut) { return(E_POINTER); }
-			*_ppOut = nullptr;
-			if (_nPatternId == UIA_ValuePatternId && this->control_())
-			{
-				*_ppOut = static_cast<IValueProvider*>(this);
-				this->AddRef();
-			}
-			return(S_OK);
-		}
-		HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID _nPropertyId, VARIANT* _pValue) override
-		{
-			if (!_pValue) { return(E_POINTER); }
-			::VariantInit(_pValue);
-			C_TEXT_EDITOR* pControl = this->control_();
-			if (!pControl) { return(S_OK); }
-			const auto put_bool = [_pValue](bool _bValue)
-			{
-				_pValue->vt = VT_BOOL;
-				_pValue->boolVal = _bValue ? VARIANT_TRUE : VARIANT_FALSE;
-			};
-			switch (_nPropertyId)
-			{
-			case UIA_ControlTypePropertyId:
-				_pValue->vt = VT_I4;
-				_pValue->lVal = UIA_EditControlTypeId;
-				break;
-			case UIA_NamePropertyId:
-				_pValue->vt = VT_BSTR;
-				_pValue->bstrVal = ::SysAllocString(EDITOR_ACCESSIBLE_NAME);
-				break;
-			case UIA_NativeWindowHandlePropertyId:
-				_pValue->vt = VT_I4;
-				_pValue->lVal = static_cast<LONG>(reinterpret_cast<LONG_PTR>(pControl->m_hWnd));
-				break;
-			case UIA_IsKeyboardFocusablePropertyId:
-			case UIA_IsControlElementPropertyId:
-			case UIA_IsContentElementPropertyId:
-				put_bool(true);
-				break;
-			case UIA_HasKeyboardFocusPropertyId:
-				put_bool(::GetFocus() == pControl->m_hWnd);
-				break;
-			case UIA_IsEnabledPropertyId:
-				put_bool(::IsWindowEnabled(pControl->m_hWnd) != FALSE);
-				break;
-			default:
-				break;
-			}
-			return(S_OK);
-		}
-		HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** _ppOut) override
-		{
-			if (!_ppOut) { return(E_POINTER); }
-			*_ppOut = nullptr;
-			C_TEXT_EDITOR* pControl = this->control_();
-			if (!pControl) { return(S_OK); }
-			return(::UiaHostProviderFromHwnd(pControl->m_hWnd, _ppOut));
-		}
-
-		HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR _pValue) override
-		{
-			C_TEXT_EDITOR* pControl = this->control_();
-			if (!pControl) { return(UIA_E_ELEMENTNOTAVAILABLE); }
-			if (!_pValue) { return(E_INVALIDARG); }
-			// 전체 선택 뒤 치환 = Block 한 단계, 출처 None.
-			::SendMessageW(pControl->m_hWnd, EM_SETSEL, 0, -1);
-			::SendMessageW(pControl->m_hWnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(_pValue));
-			return(S_OK);
-		}
-		HRESULT STDMETHODCALLTYPE get_Value(BSTR* _pValue) override
-		{
-			if (!_pValue) { return(E_POINTER); }
-			*_pValue = nullptr;
-			C_TEXT_EDITOR* pControl = this->control_();
-			if (!pControl) { return(UIA_E_ELEMENTNOTAVAILABLE); }
-			const std::wstring sText = pControl->PlainText();
-			*_pValue = ::SysAllocStringLen(sText.data(), static_cast<UINT>(sText.size()));
-			return(*_pValue ? S_OK : E_OUTOFMEMORY);
-		}
-		HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* _pReadOnly) override
-		{
-			if (!_pReadOnly) { return(E_POINTER); }
-			*_pReadOnly = FALSE;
-			return(S_OK);
-		}
-
-	private:
-		C_TEXT_EDITOR* control_() const noexcept
-		{
-			C_TEXT_EDITOR* pControl = m_pLiveness ? m_pLiveness->load() : nullptr;
-			return(pControl && pControl->IsWindow() ? pControl : nullptr);
-		}
-
-		std::shared_ptr<std::atomic<C_TEXT_EDITOR*>> m_pLiveness;
-		ULONG m_nReference{ 1 };
-	};
 }
 
 C_TEXT_EDITOR::C_TEXT_EDITOR()
@@ -406,7 +268,10 @@ void C_TEXT_EDITOR::LoadText(const std::wstring& _sText, std::size_t _nCursor)
 	m_nTopParagraph = 0;
 	m_nTopLine = 0;
 	m_PreferredX.reset();
+	m_bReconverting = false;
 	this->refresh_view_(true);
+	this->raise_uia_(UIA_Text_TextChangedEventId);
+	this->raise_uia_(UIA_Text_TextSelectionChangedEventId);
 }
 
 std::wstring C_TEXT_EDITOR::PlainText() const
@@ -590,6 +455,8 @@ LRESULT C_TEXT_EDITOR::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_cHighSurrogate = 0;
 	m_bSwallowSysChar = false;
 	m_bCancellingIme = false;
+	m_bReconverting = false;
+	m_nReconvertBase = 0;
 	this->rebuild_paragraphs_();
 	m_nTopParagraph = 0;
 	m_nTopLine = 0;
@@ -694,6 +561,7 @@ LRESULT C_TEXT_EDITOR::OnSetFocus(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	this->place_caret_();
 	this->restart_caret_();
 	this->Invalidate(FALSE);
+	this->raise_uia_(UIA_AutomationFocusChangedEventId);
 	_bHandled = FALSE;
 	return(0);
 }
@@ -731,9 +599,14 @@ LRESULT C_TEXT_EDITOR::OnGetObject(UINT, WPARAM _wParam, LPARAM _lParam, BOOL& _
 		return(0);
 	}
 	if (!m_pUiaLiveness) { m_pUiaLiveness = std::make_shared<std::atomic<C_TEXT_EDITOR*>>(this); }
-	CComPtr<IRawElementProviderSimple> pProvider;
-	pProvider.Attach(new C_TEXT_EDITOR_UIA_PROVIDER(m_pUiaLiveness));
-	return(::UiaReturnRawElementProvider(this->m_hWnd, _wParam, _lParam, pProvider));
+	return(ReturnTextEditorProvider(this->m_hWnd, _wParam, _lParam, m_pUiaLiveness));
+}
+
+void C_TEXT_EDITOR::raise_uia_(int _nEventId)
+{
+	if (!this->m_hWnd || !this->IsWindow() || !::UiaClientsAreListening()) { return; }
+	if (!m_pUiaLiveness) { m_pUiaLiveness = std::make_shared<std::atomic<C_TEXT_EDITOR*>>(this); }
+	RaiseTextEditorEvent(m_pUiaLiveness, _nEventId);
 }
 
 LRESULT C_TEXT_EDITOR::OnTimer(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
@@ -1154,9 +1027,16 @@ LRESULT C_TEXT_EDITOR::OnImeComposition(UINT, WPARAM, LPARAM _lParam, BOOL& _bHa
 	E_TEXT_INPUT_SOURCE eSource = E_TEXT_INPUT_SOURCE::None;
 	if (!sResult.empty())
 	{
-		if (m_Buffer.Insert(to_u16(sResult), E_EDIT_GROUPING::Block, &Deltas)) { eSource = E_TEXT_INPUT_SOURCE::Typing; }
+		if (m_bReconverting && to_u16(sResult) == m_Buffer.PlainText(m_Buffer.Selection()))
+		{
+			// 재변환을 물린 확정은 원문 그대로다 - 되돌리기 단계와 통지를 만들지 않는다.
+			m_Buffer.SetSelection(m_Buffer.Selection().nEnd, m_Buffer.Selection().nEnd);
+			this->raise_uia_(UIA_Text_TextSelectionChangedEventId);
+		}
+		else if (m_Buffer.Insert(to_u16(sResult), E_EDIT_GROUPING::Block, &Deltas)) { eSource = E_TEXT_INPUT_SOURCE::Typing; }
+		m_bReconverting = false;
 	}
-	else if (!sComposition.empty() && m_sPreedit.empty() && m_Buffer.HasSelection())
+	else if (!sComposition.empty() && m_sPreedit.empty() && m_Buffer.HasSelection() && !m_bReconverting)
 	{
 		// 선택 위에서 시작하는 조합은 선택 삭제가 자기 단계다.
 		m_Buffer.Erase(m_Buffer.Selection(), E_EDIT_GROUPING::Block, &Deltas);
@@ -1183,8 +1063,241 @@ LRESULT C_TEXT_EDITOR::OnImeEndComposition(UINT, WPARAM, LPARAM, BOOL& _bHandled
 		this->touch_preedit_();
 		this->refresh_view_(false);
 	}
+	m_bReconverting = false;
 	_bHandled = FALSE;
 	return(0);
+}
+
+// ---- 재변환(한자 변환)과 문맥 공급. 원본은 Qt 6.9.1 입력 컨텍스트가 처리한다 ----
+LRESULT C_TEXT_EDITOR::OnImeRequest(UINT, WPARAM _wParam, LPARAM _lParam, BOOL& _bHandled)
+{
+	switch (_wParam)
+	{
+	case IMR_RECONVERTSTRING:
+		return(this->fill_reconvert_(_lParam, false));
+	case IMR_CONFIRMRECONVERTSTRING:
+		return(this->confirm_reconvert_(_lParam));
+	case IMR_DOCUMENTFEED:
+		return(this->fill_reconvert_(_lParam, true));
+	case IMR_QUERYCHARPOSITION:
+		return(this->query_char_position_(_lParam));
+	default:
+		_bHandled = FALSE;
+		return(0);
+	}
+}
+
+// 반환 = 필요한 바이트 수, 0 = 줄 것이 없거나 버퍼가 작다. _lParam 0 은 크기만 묻는 호출이다.
+LRESULT C_TEXT_EDITOR::fill_reconvert_(LPARAM _lParam, bool _bDocumentFeed)
+{
+	if (!_bDocumentFeed && this->IsComposing()) { return(0); }
+	const std::size_t nCursor = m_Buffer.Cursor();
+	const std::size_t nParagraph = m_Buffer.ParagraphAt(nCursor);
+	const std::size_t nFirst = m_Buffer.ParagraphStart(nParagraph);
+	const std::size_t nLast = nFirst + m_Buffer.ParagraphLength(nParagraph);
+	if (nFirst == nLast) { return(0); }
+	const S_TEXT_RANGE Target = _bDocumentFeed ? S_TEXT_RANGE{ nCursor, nCursor }
+		: this->reconvert_target_(nFirst, nLast);
+
+	// 긴 문단은 앞뒤 문맥만 싣는다. 대리 쌍 가운데서 자르지 않는다.
+	const std::u16string_view sRaw = m_Buffer.Raw();
+	std::size_t nFrom = Target.nStart - (std::min)(Target.nStart - nFirst, EDITOR_RECONVERT_CONTEXT);
+	std::size_t nTo = Target.nEnd + (std::min)(nLast - Target.nEnd, EDITOR_RECONVERT_CONTEXT);
+	if (nFrom > nFirst && U16_IS_TRAIL(sRaw[nFrom])) { --nFrom; }
+	if (nTo < nLast && U16_IS_TRAIL(sRaw[nTo])) { ++nTo; }
+	const std::size_t nUnits = nTo - nFrom;
+	const std::size_t nNeeded = sizeof(RECONVERTSTRING) + (nUnits + 1) * sizeof(wchar_t);
+
+	RECONVERTSTRING* pOut = reinterpret_cast<RECONVERTSTRING*>(_lParam);
+	if (!pOut) { return(static_cast<LRESULT>(nNeeded)); }
+	if (pOut->dwSize < nNeeded) { return(0); }
+	pOut->dwVersion = 0;
+	pOut->dwStrLen = static_cast<DWORD>(nUnits);
+	pOut->dwStrOffset = sizeof(RECONVERTSTRING);
+	pOut->dwCompStrLen = static_cast<DWORD>(Target.nEnd - Target.nStart);
+	pOut->dwCompStrOffset = static_cast<DWORD>((Target.nStart - nFrom) * sizeof(wchar_t));
+	pOut->dwTargetStrLen = pOut->dwCompStrLen;
+	pOut->dwTargetStrOffset = pOut->dwCompStrOffset;
+	wchar_t* pText = reinterpret_cast<wchar_t*>(pOut + 1);
+	std::memcpy(pText, sRaw.data() + nFrom, nUnits * sizeof(wchar_t));
+	pText[nUnits] = L'\0';
+
+	// 원본처럼 대상을 선택해 둔다. IME 가 범위를 고치면 CONFIRM 이 다시 고른다.
+	if (!_bDocumentFeed && Target.nStart < Target.nEnd)
+	{
+		m_nReconvertBase = nFrom;
+		this->select_(Target.nStart, Target.nEnd, false);
+		m_bReconverting = true;
+	}
+	return(static_cast<LRESULT>(nNeeded));
+}
+
+// 문단 [_nFirst, _nLast) 안의 재변환 대상. 그 문단 안의 선택이 있으면 그것이고,
+// 없으면 원본(reconvertString)과 같은 낱말 규칙이다 - 낱말 머리가 아니면 앞 경계에서 시작한다.
+S_TEXT_RANGE C_TEXT_EDITOR::reconvert_target_(std::size_t _nFirst, std::size_t _nLast)
+{
+	const S_TEXT_RANGE Selection = m_Buffer.Selection();
+	if (m_Buffer.HasSelection() && Selection.nStart >= _nFirst && Selection.nEnd <= _nLast
+		&& Selection.nEnd - Selection.nStart <= EDITOR_RECONVERT_CONTEXT)
+	{
+		return(Selection);
+	}
+	const std::size_t nCursor = m_Buffer.Cursor();
+	const int32_t nLocal = static_cast<int32_t>(nCursor - _nFirst);
+	int32_t nStart = 0;
+	int32_t nEnd = 0;
+	UErrorCode eStatus = U_ZERO_ERROR;
+	UBreakIterator* pWords = ::ubrk_open(UBRK_WORD, "", reinterpret_cast<const UChar*>(m_Buffer.Raw().data() + _nFirst),
+		static_cast<int32_t>(_nLast - _nFirst), &eStatus);
+	if (!pWords || U_FAILURE(eStatus)) { return(S_TEXT_RANGE{ nCursor, nCursor }); }
+	const bool bWordStart = ::ubrk_isBoundary(pWords, nLocal) && ::ubrk_following(pWords, nLocal) != UBRK_DONE
+		&& ::ubrk_getRuleStatus(pWords) >= UBRK_WORD_NONE_LIMIT;
+	nStart = (nLocal > 0 && !bWordStart) ? ::ubrk_preceding(pWords, nLocal) : nLocal;
+	nEnd = ::ubrk_following(pWords, nStart);
+	::ubrk_close(pWords);
+	if (nEnd == UBRK_DONE) { nEnd = nStart; }
+	const S_TEXT_RANGE Word{ _nFirst + static_cast<std::size_t>(nStart), _nFirst + static_cast<std::size_t>(nEnd) };
+	if (Word.nEnd - Word.nStart <= EDITOR_RECONVERT_CONTEXT) { return(Word); }
+	return(nCursor > _nFirst ? S_TEXT_RANGE{ this->previous_cluster_(nCursor), nCursor }
+		: S_TEXT_RANGE{ nCursor, this->next_cluster_(nCursor) });
+}
+
+// IME 가 고친 범위를 받아들여 선택한다. 넘긴 문자열과 맞지 않으면 거절한다.
+LRESULT C_TEXT_EDITOR::confirm_reconvert_(LPARAM _lParam)
+{
+	const RECONVERTSTRING* pIn = reinterpret_cast<const RECONVERTSTRING*>(_lParam);
+	if (!pIn || this->IsComposing() || pIn->dwStrOffset > pIn->dwSize
+		|| pIn->dwStrLen > (pIn->dwSize - pIn->dwStrOffset) / sizeof(wchar_t))
+	{
+		return(FALSE);
+	}
+	const std::size_t nOffset = pIn->dwCompStrOffset / sizeof(wchar_t);
+	if (pIn->dwCompStrLen == 0 || nOffset > pIn->dwStrLen || pIn->dwCompStrLen > pIn->dwStrLen - nOffset)
+	{
+		return(FALSE);
+	}
+	const std::u16string_view sGiven(
+		reinterpret_cast<const char16_t*>(reinterpret_cast<const BYTE*>(pIn) + pIn->dwStrOffset), pIn->dwStrLen);
+	const std::u16string_view sRaw = m_Buffer.Raw();
+	if (m_nReconvertBase > sRaw.size() || sRaw.substr(m_nReconvertBase, pIn->dwStrLen) != sGiven) { return(FALSE); }
+	std::size_t nStart = m_nReconvertBase + nOffset;
+	std::size_t nEnd = nStart + pIn->dwCompStrLen;
+	// 대리 쌍은 통째로 바꾼다.
+	if (nStart > 0 && U16_IS_TRAIL(sRaw[nStart])) { --nStart; }
+	if (nEnd < sRaw.size() && U16_IS_TRAIL(sRaw[nEnd])) { ++nEnd; }
+	this->select_(nStart, nEnd, false);
+	m_bReconverting = true;
+	return(TRUE);
+}
+
+// 조합 시작에서 dwCharPos 만큼 간 글자의 화면 좌표. 조합이 없으면 커서다.
+LRESULT C_TEXT_EDITOR::query_char_position_(LPARAM _lParam)
+{
+	IMECHARPOSITION* pOut = reinterpret_cast<IMECHARPOSITION*>(_lParam);
+	if (!pOut || pOut->dwSize < sizeof(IMECHARPOSITION)) { return(0); }
+	POINT Caret{};
+	if (!this->PointFromPosition(m_Buffer.Cursor(), &Caret)) { return(0); }
+	const std::size_t nParagraph = m_Buffer.ParagraphAt(m_Buffer.Cursor());
+	const auto pLayout = this->layout_for_(nParagraph);
+	if (!pLayout) { return(0); }
+	const std::size_t nCaret = this->caret_offset_(nParagraph);
+	const std::size_t nAt = this->IsComposing()
+		? this->preedit_anchor_(nParagraph) + (std::min<std::size_t>)(pOut->dwCharPos, m_sPreedit.size())
+		: nCaret;
+	float fCaretX = 0.0f;
+	float fCaretY = 0.0f;
+	float fX = 0.0f;
+	float fY = 0.0f;
+	DWRITE_HIT_TEST_METRICS Metrics{};
+	if (FAILED(pLayout->HitTestTextPosition(static_cast<UINT32>(nCaret), FALSE, &fCaretX, &fCaretY, &Metrics))
+		|| FAILED(pLayout->HitTestTextPosition(static_cast<UINT32>(nAt), FALSE, &fX, &fY, &Metrics)))
+	{
+		return(0);
+	}
+	const float fLine = this->line_height_();
+	POINT Top{ Caret.x + this->dip_to_px_(fX - fCaretX),
+		Caret.y + this->dip_to_px_(fY - fCaretY) - this->dip_to_px_(fLine / 2.0f) };
+	::ClientToScreen(this->m_hWnd, &Top);
+	pOut->pt = Top;
+	pOut->cLineHeight = static_cast<UINT>(this->dip_to_px_(fLine));
+	this->GetClientRect(&pOut->rcDocument);
+	::MapWindowPoints(this->m_hWnd, nullptr, reinterpret_cast<POINT*>(&pOut->rcDocument), 2);
+	return(1);
+}
+
+std::size_t C_TEXT_EDITOR::preedit_anchor_(std::size_t _nParagraph) const
+{
+	const std::size_t nAt = m_bReconverting ? m_Buffer.Selection().nStart : m_Buffer.Cursor();
+	return(nAt - m_Buffer.ParagraphStart(_nParagraph));
+}
+
+std::size_t C_TEXT_EDITOR::preedit_hidden_() const noexcept
+{
+	if (!m_bReconverting) { return(0); }
+	const S_TEXT_RANGE Selection = m_Buffer.Selection();
+	return(Selection.nEnd - Selection.nStart);
+}
+
+std::vector<RECT> C_TEXT_EDITOR::RangeRects(std::size_t _nStart, std::size_t _nEnd)
+{
+	std::vector<RECT> Result;
+	const std::size_t nEnd = (std::min)(_nEnd, m_Buffer.Length());
+	if (_nStart >= nEnd || !this->has_services_() || !this->m_hWnd || !this->has_area_()) { return(Result); }
+	const float fLine = this->line_height_();
+	const float fWidth = this->client_width_dip_();
+	const float fHeight = this->client_height_dip_();
+	float fTop = EDITOR_INSET_DIP - static_cast<float>(m_nTopLine) * fLine;
+	for (std::size_t i = m_nTopParagraph; i < m_Paragraphs.size() && fTop < fHeight; ++i)
+	{
+		const auto pLayout = this->layout_for_(i);
+		if (!pLayout) { break; }
+		const std::size_t nStart = m_Buffer.ParagraphStart(i);
+		const std::size_t nFrom = (std::max)(_nStart, nStart);
+		const std::size_t nTo = (std::min)(nEnd, nStart + m_Buffer.ParagraphLength(i));
+		if (nFrom < nTo)
+		{
+			const UINT32 nFirst = static_cast<UINT32>(this->display_offset_(i, nFrom - nStart));
+			const UINT32 nCount = static_cast<UINT32>(this->display_offset_(i, nTo - nStart)) - nFirst;
+			UINT32 nBoxes = 0;
+			const float fLeft = EDITOR_INSET_DIP - m_fScrollX;
+			pLayout->HitTestTextRange(nFirst, nCount, fLeft, fTop, nullptr, 0, &nBoxes);
+			std::vector<DWRITE_HIT_TEST_METRICS> Boxes(nBoxes);
+			if (nBoxes != 0 && SUCCEEDED(pLayout->HitTestTextRange(nFirst, nCount, fLeft, fTop,
+				Boxes.data(), nBoxes, &nBoxes)))
+			{
+				for (const DWRITE_HIT_TEST_METRICS& Box : Boxes)
+				{
+					// 보이는 영역 밖은 잘라 낸다.
+					const float fBoxTop = (std::max)(Box.top, EDITOR_INSET_DIP);
+					const float fBoxBottom = (std::min)(Box.top + Box.height, fHeight);
+					const float fBoxLeft = (std::max)(Box.left, 0.0f);
+					const float fBoxRight = (std::min)(Box.left + Box.width, fWidth);
+					if (fBoxBottom <= fBoxTop || fBoxRight <= fBoxLeft) { continue; }
+					Result.push_back(RECT{ this->dip_to_px_(fBoxLeft), this->dip_to_px_(fBoxTop),
+						this->dip_to_px_(fBoxRight), this->dip_to_px_(fBoxBottom) });
+				}
+			}
+		}
+		fTop += static_cast<float>(m_Paragraphs[i].nLines) * fLine;
+	}
+	return(Result);
+}
+
+void C_TEXT_EDITOR::ScrollToPosition(std::size_t _nPosition, bool _bTop)
+{
+	if (!this->m_hWnd || !this->has_area_()) { return; }
+	const std::size_t nPosition = (std::min)(_nPosition, m_Buffer.Length());
+	S_LINE_POSITION At{ m_Buffer.ParagraphAt(nPosition), 0 };
+	const auto pLayout = this->layout_for_(At.nParagraph);
+	if (pLayout)
+	{
+		At.nLine = line_of(line_metrics(pLayout.Get()),
+			this->display_offset_(At.nParagraph, nPosition - m_Buffer.ParagraphStart(At.nParagraph)));
+	}
+	if (!_bTop) { this->walk_lines_(&At, -static_cast<long long>(this->PageLines() - 1)); }
+	m_nTopParagraph = At.nParagraph;
+	m_nTopLine = At.nLine;
+	this->after_scroll_();
 }
 
 bool C_TEXT_EDITOR::insert_(std::u16string_view _sText, E_EDIT_GROUPING _eGrouping, E_TEXT_INPUT_SOURCE _eSource)
@@ -1245,8 +1358,11 @@ void C_TEXT_EDITOR::apply_change_(const std::vector<S_EDIT_DELTA>& _Deltas, E_TE
 		nAdded += Delta.nInserted;
 	}
 	m_PreferredX.reset();
+	m_bReconverting = false;
 	this->touch_preedit_();
 	this->refresh_view_(_bScrollToCaret);
+	this->raise_uia_(UIA_Text_TextChangedEventId);
+	this->raise_uia_(UIA_Text_TextSelectionChangedEventId);
 	// 핸들러는 LoadText·SetFocus 로 재진입할 수 있다. 여기 뒤에는 아무것도 하지 않는다.
 	if (m_Handler)
 	{
@@ -1279,10 +1395,17 @@ void C_TEXT_EDITOR::splice_(const S_EDIT_DELTA& _Delta)
 
 void C_TEXT_EDITOR::select_(std::size_t _nAnchor, std::size_t _nCursor, bool _bKeepPreferredX)
 {
+	const std::size_t nOldAnchor = m_Buffer.Anchor();
+	const std::size_t nOldCursor = m_Buffer.Cursor();
+	m_bReconverting = false;
 	m_Buffer.SetSelection(_nAnchor, _nCursor);
 	if (!_bKeepPreferredX) { m_PreferredX.reset(); }
 	if (!m_sPreedit.empty()) { this->touch_preedit_(); }
 	this->refresh_view_(true);
+	if (m_Buffer.Anchor() != nOldAnchor || m_Buffer.Cursor() != nOldCursor)
+	{
+		this->raise_uia_(UIA_Text_TextSelectionChangedEventId);
+	}
 }
 
 void C_TEXT_EDITOR::refresh_view_(bool _bScrollToCaret)
@@ -1636,29 +1759,38 @@ std::wstring C_TEXT_EDITOR::display_text_(std::size_t _nParagraph) const
 {
 	const std::size_t nStart = m_Buffer.ParagraphStart(_nParagraph);
 	std::wstring sText = to_wide(m_Buffer.Raw().substr(nStart, m_Buffer.ParagraphLength(_nParagraph)));
-	if (this->is_preedit_paragraph_(_nParagraph)) { sText.insert(m_Buffer.Cursor() - nStart, m_sPreedit); }
+	if (this->is_preedit_paragraph_(_nParagraph))
+	{
+		sText.replace(this->preedit_anchor_(_nParagraph), this->preedit_hidden_(), m_sPreedit);
+	}
 	return(sText);
 }
 
 std::size_t C_TEXT_EDITOR::display_offset_(std::size_t _nParagraph, std::size_t _nLocal) const
 {
 	if (!this->is_preedit_paragraph_(_nParagraph)) { return(_nLocal); }
-	const std::size_t nCursor = m_Buffer.Cursor() - m_Buffer.ParagraphStart(_nParagraph);
-	return(_nLocal > nCursor ? _nLocal + m_sPreedit.size() : _nLocal);
+	const std::size_t nAnchor = this->preedit_anchor_(_nParagraph);
+	if (_nLocal <= nAnchor) { return(_nLocal); }
+	const std::size_t nHidden = this->preedit_hidden_();
+	return(_nLocal >= nAnchor + nHidden ? _nLocal - nHidden + m_sPreedit.size() : nAnchor);
 }
 
 std::size_t C_TEXT_EDITOR::buffer_offset_(std::size_t _nParagraph, std::size_t _nDisplay) const
 {
 	if (!this->is_preedit_paragraph_(_nParagraph)) { return(_nDisplay); }
-	const std::size_t nCursor = m_Buffer.Cursor() - m_Buffer.ParagraphStart(_nParagraph);
-	if (_nDisplay <= nCursor) { return(_nDisplay); }
-	return(_nDisplay <= nCursor + m_sPreedit.size() ? nCursor : _nDisplay - m_sPreedit.size());
+	const std::size_t nAnchor = this->preedit_anchor_(_nParagraph);
+	if (_nDisplay <= nAnchor) { return(_nDisplay); }
+	return(_nDisplay <= nAnchor + m_sPreedit.size() ? nAnchor
+		: _nDisplay - m_sPreedit.size() + this->preedit_hidden_());
 }
 
 std::size_t C_TEXT_EDITOR::caret_offset_(std::size_t _nParagraph) const
 {
-	const std::size_t nLocal = m_Buffer.Cursor() - m_Buffer.ParagraphStart(_nParagraph);
-	return(this->is_preedit_paragraph_(_nParagraph) ? nLocal + static_cast<std::size_t>(m_nPreeditCursor) : nLocal);
+	if (!this->is_preedit_paragraph_(_nParagraph))
+	{
+		return(m_Buffer.Cursor() - m_Buffer.ParagraphStart(_nParagraph));
+	}
+	return(this->preedit_anchor_(_nParagraph) + static_cast<std::size_t>(m_nPreeditCursor));
 }
 
 Microsoft::WRL::ComPtr<IDWriteTextLayout> C_TEXT_EDITOR::build_layout_(std::size_t _nParagraph)
@@ -1680,7 +1812,7 @@ Microsoft::WRL::ComPtr<IDWriteTextLayout> C_TEXT_EDITOR::build_layout_(std::size
 	if (this->is_preedit_paragraph_(_nParagraph))
 	{
 		const DWRITE_TEXT_RANGE Range{
-			static_cast<UINT32>(m_Buffer.Cursor() - m_Buffer.ParagraphStart(_nParagraph)),
+			static_cast<UINT32>(this->preedit_anchor_(_nParagraph)),
 			static_cast<UINT32>(m_sPreedit.size()) };
 		pLayout->SetUnderline(TRUE, Range);
 	}

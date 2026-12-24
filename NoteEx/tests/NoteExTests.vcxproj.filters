@@ -112,6 +112,9 @@
 	<ClInclude Include="..\NoteEx\CTextEditor.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CTextEditorUia.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
 	<ClInclude Include="..\NoteEx\CEditorDropTarget.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
@@ -454,6 +457,12 @@
 	  <Filter>단위 시험</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\import_dialog_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CTextEditorUia.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w5_a11y_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="..\NoteEx\CEditorDropTarget.cpp">

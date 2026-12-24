@@ -119,6 +119,15 @@ public:
 	const std::wstring& Preedit() const noexcept;
 	bool Render();
 
+	// ---- 접근성 공급자가 읽는 조회(W5 S6, CTextEditorUia.cpp) ----
+	const pynote::core::text::C_EDIT_BUFFER& Buffer() const noexcept { return(m_Buffer); }
+	std::size_t NextCluster(std::size_t _nPosition) { return(this->next_cluster_(_nPosition)); }
+	std::size_t PreviousCluster(std::size_t _nPosition) { return(this->previous_cluster_(_nPosition)); }
+	// 범위 가운데 보이는 부분의 사각형(클라이언트 px). 시각 줄마다 있고 렌더 서비스가 없으면 비어 있다.
+	std::vector<RECT> RangeRects(std::size_t _nStart, std::size_t _nEnd);
+	// 그 위치의 줄이 첫 줄(_bTop) 또는 마지막 줄이 되게 스크롤한다. 커서는 옮기지 않는다.
+	void ScrollToPosition(std::size_t _nPosition, bool _bTop);
+
 	const S_TEXT_EDITOR_FRAME& LastFrame() const noexcept;
 	// EndDraw 직전에 부른다 - FLIP_DISCARD 라 present 뒤의 백버퍼는 정의되지 않는다.
 	void SetFrameCaptureHook(std::function<void(ID2D1DeviceContext*)> _Hook);
@@ -207,6 +216,7 @@ public:
 		MESSAGE_HANDLER(WM_SETFONT, OnIgnoredFont)
 		MESSAGE_HANDLER(WM_GETFONT, OnIgnoredFont)
 		MESSAGE_HANDLER(WM_IME_SETCONTEXT, OnImeSetContext)
+		MESSAGE_HANDLER(WM_IME_REQUEST, OnImeRequest)
 		MESSAGE_HANDLER(WM_IME_STARTCOMPOSITION, OnImeStartComposition)
 		MESSAGE_HANDLER(WM_IME_COMPOSITION, OnImeComposition)
 		MESSAGE_HANDLER(WM_IME_ENDCOMPOSITION, OnImeEndComposition)
@@ -279,6 +289,19 @@ private:
 	void set_scroll_x_(float _fX);
 	void scroll_x_to_caret_();
 	void update_horizontal_bar_();
+
+	// ---- 재변환(WM_IME_REQUEST, W5 S2) ----
+	LRESULT OnImeRequest(UINT, WPARAM _wParam, LPARAM _lParam, BOOL& _bHandled);
+	LRESULT fill_reconvert_(LPARAM _lParam, bool _bDocumentFeed);
+	LRESULT confirm_reconvert_(LPARAM _lParam);
+	LRESULT query_char_position_(LPARAM _lParam);
+	pynote::core::text::S_TEXT_RANGE reconvert_target_(std::size_t _nFirst, std::size_t _nLast);
+	// 조합 글자가 서는 문단 안 자리와, 화면에서 그 자리가 가리는 본문 길이(재변환 중에만 0 이 아니다).
+	std::size_t preedit_anchor_(std::size_t _nParagraph) const;
+	std::size_t preedit_hidden_() const noexcept;
+
+	// UIA 클라이언트가 듣고 있을 때만 알린다.
+	void raise_uia_(int _nEventId);
 
 	bool insert_(std::u16string_view _sText, pynote::core::text::E_EDIT_GROUPING _eGrouping,
 		E_TEXT_INPUT_SOURCE _eSource);
@@ -385,6 +408,10 @@ private:
 	wchar_t m_cHighSurrogate{ 0 };
 	bool m_bSwallowSysChar{ false };
 	bool m_bCancellingIme{ false };
+	// 선택이 IME 재변환 대상이다. 조합이 그 선택을 먼저 지우지 않고 확정이 한 번에 바꾼다.
+	bool m_bReconverting{ false };
+	// 마지막으로 IME 에 넘긴 문자열의 본문 위치.
+	std::size_t m_nReconvertBase{ 0 };
 
 	d2d::C_D2D_DEVICE* m_pDevice{ nullptr };
 	d2d::C_D2D_BRUSH_CACHE* m_pBrushCache{ nullptr };

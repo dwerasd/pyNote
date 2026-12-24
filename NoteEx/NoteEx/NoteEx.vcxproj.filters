@@ -81,6 +81,9 @@
 	<ClInclude Include="CImportDialog.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>
+	<ClInclude Include="CTextEditorUia.h">
+	  <Filter>헤더 파일</Filter>
+	</ClInclude>
 	<ClInclude Include="CEditorDropTarget.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>
@@ -144,6 +147,9 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
 	<ClCompile Include="CImportDialog.cpp">
+	  <Filter>소스 파일</Filter>
+	</ClCompile>
+	<ClCompile Include="CTextEditorUia.cpp">
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
 	<ClCompile Include="CEditorDropTarget.cpp">
