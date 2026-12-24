@@ -128,6 +128,9 @@ namespace pynote::harness
 		int nAboutShown{ 0 };
 		// 이탈 질문이 뜬 자리에서 불린다(답하기 전).
 		std::function<void()> OnAskLeave;
+		// 가져오기의 "파일 선택" 대역이다. PickOwners 는 선택 상자를 부른 창(대화 상자)이다.
+		std::optional<std::wstring> sPickedImportFile;
+		std::vector<HWND> PickOwners;
 
 	private:
 		S_APPLICATION_SERVICES services_();

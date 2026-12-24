@@ -1400,6 +1400,37 @@ bool C_DOCUMENT_PAGE::RevealCard(const std::string& _sCardId)
 	return(true);
 }
 
+C_DOCUMENT_PAGE::S_VIEW_STATE C_DOCUMENT_PAGE::ViewState() const
+{
+	S_VIEW_STATE State;
+	if (!m_pState || !m_pState->Projection) { return(State); }
+	State.sCardId = m_pState->Projection->CurrentCardId();
+	State.nScrollOffsetDip = m_pState->CardList.ScrollOffsetDip();
+	return(State);
+}
+
+void C_DOCUMENT_PAGE::RestoreView(const S_VIEW_STATE& _State)
+{
+	if (!m_pState || !m_pState->Projection) { return; }
+	if (_State.sCardId) { this->RevealCard(*_State.sCardId); }
+	// RevealCard 가 스크롤을 옮기므로 위치 복원이 뒤에 온다.
+	m_pState->CardList.ScrollToPixel(_State.nScrollOffsetDip);
+}
+
+bool C_DOCUMENT_PAGE::RevealCreatedCard(const std::string& _sCardId)
+{
+	if (!m_pState || !m_pState->Projection || !m_pState->Projection->RowForCard(_sCardId)) { return(false); }
+	// 이력 화면에서 가져오기를 했으면 카드 화면으로 돌아와야 보인다. 이력에 있던 포커스는 숨는
+	// 창에 남지 않게 옮긴다.
+	// CEILING: 원본 Qt 는 카드 화면에서 마지막에 포커스를 가졌던 위젯으로 옮긴다 - 페이지가 그것을
+	// 적어 두지 않으므로 늘 편집면이다.
+	const HWND hFocus = ::GetFocus();
+	const bool bInHistory = hFocus && (hFocus == m_pState->hHistory || ::IsChild(m_pState->hHistory, hFocus));
+	m_pState->show_cards_();
+	if (bInHistory) { ::SetFocus(m_pState->hEditor); }
+	return(this->RevealCard(_sCardId));
+}
+
 bool C_DOCUMENT_PAGE::OpenSelectedCard()
 {
 	const std::optional<std::string>& sCurrent = m_pState->Projection->CurrentCardId();

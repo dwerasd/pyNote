@@ -232,6 +232,7 @@
 	<ClCompile Include="..\NoteEx\CTextEditorCommands.cpp" />
 	<ClCompile Include="harness\src\w5_find_test.cpp" />
 	<ClCompile Include="harness\src\w5_app_command_test.cpp" />
+	<ClCompile Include="harness\src\w7_app_import_test.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

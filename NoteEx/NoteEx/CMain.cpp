@@ -420,6 +420,13 @@ bool C_MAIN::open_page_()
 	}
 	// 카드 생성·저장 완료가 페이지 통지 콜백을 거쳐 앱 버스 발행으로 간다.
 	m_DocumentPage.SetChangeNotifier([this]() { this->on_page_content_changed_(); });
+	// 원본 _show_error(document_page.py) - 파일 드롭 실패는 이 창을 부모로 한 critical 상자다.
+	m_DocumentPage.SetDropErrorReporter(
+		[this](HWND, const std::wstring& _sTitle, const std::wstring& _sText)
+		{
+			const auto& Show = m_pApplication->Services().ShowMessage;
+			if (Show) { Show(this->m_hWnd, _sTitle, _sText, MB_ICONERROR); }
+		});
 	return(true);
 }
 
@@ -815,6 +822,12 @@ LRESULT C_MAIN::OnDocumentList(WORD, WORD, HWND, BOOL&)
 LRESULT C_MAIN::OnGlobalSearch(WORD, WORD, HWND, BOOL&)
 {
 	if (m_pApplication) { m_pApplication->ShowSearchDialog(this->m_hWnd); }
+	return(0);
+}
+
+LRESULT C_MAIN::OnImportText(WORD, WORD, HWND, BOOL&)
+{
+	if (m_pApplication) { m_pApplication->ShowImportDialog(m_Token); }
 	return(0);
 }
 

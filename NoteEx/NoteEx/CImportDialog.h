@@ -44,6 +44,9 @@ public:
 	// 열고 닫힐 때까지 메시지를 돌린다. 확정하면 true. WM_QUIT 는 다시 게시한다.
 	bool RunModal(HINSTANCE _hInstance, HWND _hOwner);
 	void Cancel() noexcept;
+	// 대화 상자가 열린 뒤에 생긴 창을 막는다. 원본 exec 은 ApplicationModal 이라 뒤에 생긴 창도
+	// 입력을 받지 않는다. 닫힐 때 Open 에서 막은 창과 함께 다시 켠다.
+	void Block(HWND _hWnd);
 	bool IsOpen() const noexcept;
 	bool Accepted() const noexcept { return m_bAccepted; }
 	// 선택한 경로. 선택한 적이 없으면 값이 없다(원본 selected_path).
@@ -104,10 +107,12 @@ private:
 namespace pynote::shell
 {
 	// 원본 MainWindow._open_import_dialog. 컨트롤러가 없으면 아무것도 하지 않는다. 활성
-	// 문서 ID 는 확정한 뒤에 읽는다. 요청을 시작했으면 true.
+	// 문서 ID 는 확정한 뒤에 읽는다. 요청을 시작했으면 true. _Running 은 대화 상자가 도는 동안
+	// 그 객체를, 끝나면 nullptr 을 받는다(그 사이 생긴 창을 Block 하는 자리).
 	bool RunImportDialog(HINSTANCE _hInstance, HWND _hOwner,
 		pynote::core::application::C_IMPORT_CONTROLLER* _pController,
 		const std::string& _sRequestWindowId,
 		const std::function<std::optional<std::string>()>& _ActiveDocumentId,
-		S_IMPORT_DIALOG_PORTS _Ports);
+		S_IMPORT_DIALOG_PORTS _Ports,
+		const std::function<void(C_IMPORT_DIALOG*)>& _Running = {});
 }

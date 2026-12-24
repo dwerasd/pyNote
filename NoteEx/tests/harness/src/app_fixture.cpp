@@ -256,6 +256,11 @@ namespace pynote::harness
 			return(DRAGDROP_S_CANCEL);
 		};
 		Services.ShowAbout = [this](HWND) { ++nAboutShown; };
+		Services.PickImportFile = [this](HWND _hOwner)
+		{
+			PickOwners.push_back(_hOwner);
+			return(sPickedImportFile);
+		};
 		return(Services);
 	}
 

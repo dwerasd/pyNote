@@ -50,7 +50,7 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hFile, MF_STRING, IDM_NEW_DOCUMENT, L"새 문서\tCtrl+N") ||
 		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+O") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
-		!append(hFile, MF_GRAYED, IDM_IMPORT_TEXT, L"파일 가져오기…\tCtrl+Shift+I") ||
+		!append(hFile, MF_STRING, IDM_IMPORT_TEXT, L"파일 가져오기…") ||
 		!append(hFile, MF_GRAYED, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…\tCtrl+Shift+E") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_GRAYED, IDM_CREATE_BACKUP, L"DB 백업 만들기…\tCtrl+Alt+B") ||

@@ -134,6 +134,14 @@ namespace
 			_eLevel == E_LEVEL::Warning ? L"warning" : L"error";
 		DBGPRINT(L"[draft/%s] %s", pszLevel, error_text(_sMessage).c_str());
 	}
+
+	// 가져오기 로그는 작업 스레드에서도 불린다(DBGPRINT 의 버퍼는 스레드별이다).
+	void write_import_log(pynote::core::application::E_IMPORT_LOG_LEVEL _eLevel, const std::string& _sMessage)
+	{
+		DBGPRINT(L"[import/%s] %s",
+			_eLevel == pynote::core::application::E_IMPORT_LOG_LEVEL::Warning ? L"warning" : L"error",
+			error_text(_sMessage).c_str());
+	}
 }
 
 S_APPLICATION_SERVICES ProductionServices()
@@ -190,6 +198,12 @@ S_APPLICATION_SERVICES ProductionServices()
 	};
 	Services.DraftAgeClockUs = &steady_now_us;
 	Services.DraftPerformanceClockNs = &steady_now_ns;
+	// 원본 QFileDialog 는 ApplicationModal 이다.
+	Services.PickImportFile = [](HWND _hOwner)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hOwner);
+		return(pynote::shell::PickImportFileWithSystemDialog(_hOwner));
+	};
 	return(Services);
 }
 
@@ -250,6 +264,15 @@ struct CApplication::S_STATE : CMessageFilter
 	std::vector<std::wstring> HeldPaths;
 	int nHoldDepth{ 0 };
 	bool bSessionEnding{ false };
+
+	// ---- 파일 가져오기 ----
+	// 선언 역순으로 파괴된다: 컨트롤러 -> 작업 스레드 호스트(join) -> 작업 스레드가 읽는 파이프라인.
+	pynote::core::application::C_IMPORT_PIPELINE ImportPipeline{
+		ParagraphParser, &pynote::platform::DecodeSystemAnsi };
+	C_IMPORT_WORKER_HOST ImportHost;
+	std::unique_ptr<pynote::core::application::C_IMPORT_CONTROLLER> ImportController;
+	// 지금 도는 가져오기 대화 상자다. 그 사이 생긴 창을 막는다.
+	C_IMPORT_DIALOG* pImportDialog{ nullptr };
 
 	// 원본 DraftCoordinator 의 단발 QTimer 를 디스패처의 WM_TIMER 로 옮긴 자리다. 메시지 전용 창의
 	// 타이머는 모달 상자의 메시지 루프에서도 돌고 창이 사라지면 함께 사라진다.
@@ -643,6 +666,12 @@ struct CApplication::S_STATE : CMessageFilter
 		if (Window->Init(
 			hInstance, pOwner, Token, _sWorkspaceId, _sDocumentId, sTitle, bFirstGeometry))
 		{
+			// 가져오기 대화 상자 중에 생긴 창(두 번째 실행의 파일 열기 등)도 입력을 받지 않는다.
+			if (pImportDialog)
+			{
+				pImportDialog->Block(Window->m_hWnd);
+				pImportDialog->Block(Window->DocumentListShell().Hwnd());
+			}
 			if (_pToken) { *_pToken = Token; }
 			return(true);
 		}
@@ -780,6 +809,8 @@ struct CApplication::S_STATE : CMessageFilter
 			[this, _Token]() {
 				// 원본 handle_window_close(app.py:817~828): 승인 뒤에도 다른 창이 남아 있고 종료 중이
 				// 아닐 때만 복원 행과 geometry 를 지운다. 닫는 창은 아직 살아 있다.
+				// 마지막 창이면 가져오기를 먼저 접는다(원본 import_controller.begin_shutdown).
+				if (!bSessionEnding && this->live_window_count() <= 1) { this->begin_import_shutdown(); }
 				if (bSessionEnding || this->live_window_count() <= 1) { return; }
 				for (const auto& Window : Registry.Snapshot())
 				{
@@ -946,6 +977,84 @@ struct CApplication::S_STATE : CMessageFilter
 		this->show_message(L"자동 백업 실패", sMessage, MB_ICONERROR);
 	}
 
+	// ---- 파일 가져오기(원본 WindowManager 의 import_controller 와 라우터, app.py) ----
+	// 원본의 요청 창 ID 는 작업 공간 ID 다. 닫혀 사라진 창은 없다.
+	C_MAIN* window_for_workspace(const std::string& _sWorkspaceId)
+	{
+		for (const auto& Entry : Windows)
+		{
+			if (Entry.second && Entry.second->WorkspaceId() == _sWorkspaceId && ::IsWindow(Entry.second->m_hWnd))
+			{
+				return(Entry.second.get());
+			}
+		}
+		return(nullptr);
+	}
+
+	bool create_imports()
+	{
+		namespace app = pynote::core::application;
+		if (!ImportHost.Initialize(hInstance)) { return(false); }
+		app::S_IMPORT_CONTROLLER_PORTS Ports;
+		Ports.Reader = &pynote::platform::ReadFileBounded;
+		Ports.Creator = app::MakeImportCardsCreator(*CardService, Database, ParagraphParser);
+		Ports.CompletionRouter = [this](const std::string& _sRequestWindowId,
+			const std::vector<pynote::core::domain::S_CARD>& _Cards)
+		{
+			this->route_import_completed(_sRequestWindowId, _Cards);
+		};
+		Ports.FailureRouter = [this](const std::string& _sRequestWindowId, const std::string& _sMessage)
+		{
+			this->route_import_failure(_sRequestWindowId, _sMessage);
+		};
+		Ports.TaskRunner = ImportHost.TaskRunner();
+		Ports.OwnerPoster = ImportHost.OwnerPoster();
+		Ports.Log = &write_import_log;
+		ImportController = std::make_unique<app::C_IMPORT_CONTROLLER>(ImportPipeline, std::move(Ports));
+		return(true);
+	}
+
+	// 원본 _route_import_completed: 버스로 발행하고, 요청 창이 그 문서를 보고 있으면 마지막 카드를
+	// 드러낸다. 필터에 가려 행이 없으면 발행 전의 선택과 스크롤을 되돌린다.
+	void route_import_completed(const std::string& _sRequestWindowId,
+		const std::vector<pynote::core::domain::S_CARD>& _Cards)
+	{
+		const std::string sDocumentId = _Cards.back().sDocumentId;
+		const std::string sCardId = _Cards.back().sId;
+		C_MAIN* pRequester = this->window_for_workspace(_sRequestWindowId);
+		std::optional<C_DOCUMENT_PAGE::S_VIEW_STATE> Previous;
+		if (pRequester && pRequester->DocumentId() == sDocumentId)
+		{
+			Previous = pRequester->DocumentPage().ViewState();
+		}
+		pOwner->PublishDocumentChange(sDocumentId);
+		if (!Previous) { return; }
+		C_DOCUMENT_PAGE& Page = pRequester->DocumentPage();
+		if (!Page.RevealCreatedCard(sCardId)) { Page.RestoreView(*Previous); }
+	}
+
+	// 원본 _route_import_failure: 살아 있는 요청 창에만 상자를 띄운다.
+	void route_import_failure(const std::string& _sRequestWindowId, const std::string& _sMessage)
+	{
+		const C_MAIN* pRequester = this->window_for_workspace(_sRequestWindowId);
+		if (!pRequester)
+		{
+			DBGPRINT(L"닫힌 요청 창의 가져오기 실패를 기록합니다: window=%s, error=%s",
+				wide(_sRequestWindowId).c_str(), error_text(_sMessage).c_str());
+			return;
+		}
+		if (Services.ShowMessage)
+		{
+			Services.ShowMessage(pRequester->m_hWnd, L"가져오기 실패", error_text(_sMessage), MB_ICONERROR);
+		}
+	}
+
+	// 원본 ImportController.begin_shutdown - 신규 요청과 DB 확정 전의 준비 결과를 버린다.
+	void begin_import_shutdown() noexcept
+	{
+		if (ImportController) { ImportController->BeginShutdown(); }
+	}
+
 	void stop_maintenance_timer()
 	{
 		if (!bMaintenanceTimerActive) { return; }
@@ -1052,6 +1161,11 @@ CApplication::E_INITIALIZE_RESULT CApplication::Initialize(
 		this->Shutdown();
 		return(E_INITIALIZE_RESULT::Failure);
 	}
+	if (!m_pState->create_imports())
+	{
+		this->Shutdown();
+		return(E_INITIALIZE_RESULT::Failure);
+	}
 	m_pState->bAcceptNewWindows.store(true);
 	// 순수 seam 은 전역 로거에 닿지 못한다 - 구독자 실패를 남길 자리를 여기서 준다.
 	m_pState->ChangeBus.SetErrorSink(
@@ -1097,6 +1211,10 @@ void CApplication::Shutdown()
 	m_pState->bAcceptNewWindows.store(false);
 	m_pState->Instance.SetNewWindowHandler({});
 	m_pState->Instance.SetOpenFileHandler({});
+	// 원본 prepare_shutdown - 가져오기를 접고 실행 중인 읽기를 기다린다(원본 QThreadPool 대기).
+	// 컨트롤러는 부수지 않는다 - 라우터가 띄운 상자 아래에서 올 수 있다.
+	m_pState->begin_import_shutdown();
+	m_pState->ImportHost.Destroy();
 	for (auto& [Token, Window] : m_pState->Windows)
 	{
 		Window->Cleanup();
@@ -1209,6 +1327,7 @@ void CApplication::EndSession()
 	if (m_pState->bSessionEnding) { return; }
 	m_pState->bSessionEnding = true;
 	m_pState->bAcceptNewWindows.store(false);
+	m_pState->begin_import_shutdown();
 	for (C_MAIN* pWindow : this->Windows())
 	{
 		if (::IsWindow(pWindow->m_hWnd) && !pWindow->PersistSessionState())
@@ -1238,7 +1357,12 @@ void CApplication::RequestApplicationQuit()
 	++m_pState->nHoldDepth;
 	const bool bQuit = m_pState->Lifecycle.QuitApplication(Participants);
 	--m_pState->nHoldDepth;
-	if (bQuit) { m_pState->HeldPaths.clear(); }
+	if (bQuit)
+	{
+		m_pState->HeldPaths.clear();
+		// 원본 aboutToQuit -> prepare_shutdown 의 begin_shutdown 이다.
+		m_pState->begin_import_shutdown();
+	}
 	else
 	{
 		m_pState->bAcceptNewWindows.store(bAccepting);
@@ -1269,6 +1393,36 @@ void CApplication::NotifyWindowNcDestroy(pynote::core::application::WINDOW_TOKEN
 pynote::shell::C_DOCUMENT_CHANGE_BUS& CApplication::ChangeBus()
 {
 	return(m_pState->ChangeBus);
+}
+
+void CApplication::ShowImportDialog(pynote::core::application::WINDOW_TOKEN _Requesting)
+{
+	const C_MAIN* pWindow = m_pState->find_window(_Requesting);
+	if (!pWindow || !m_pState->ImportController) { return; }
+	S_IMPORT_DIALOG_PORTS Ports;
+	Ports.PickFile = [State = m_pState.get()](HWND _hOwner) -> std::optional<std::wstring>
+	{
+		const auto& Pick = State->Services.PickImportFile;
+		return(Pick ? Pick(_hOwner) : std::nullopt);
+	};
+	Ports.ReportWarning = [State = m_pState.get()](
+		HWND _hOwner, const std::wstring& _sTitle, const std::wstring& _sMessage)
+	{
+		if (State->Services.ShowMessage)
+		{
+			State->Services.ShowMessage(_hOwner, _sTitle, _sMessage, MB_ICONWARNING);
+		}
+	};
+	// 창이 대화 상자 중에 파괴되면 대화 상자도 함께 닫혀 확정되지 않는다.
+	const std::string sWorkspaceId = pWindow->WorkspaceId();
+	pynote::shell::RunImportDialog(m_pState->hInstance, pWindow->m_hWnd, m_pState->ImportController.get(),
+		sWorkspaceId, [pWindow]() { return(pWindow->DocumentId()); }, std::move(Ports),
+		[State = m_pState.get()](C_IMPORT_DIALOG* _pDialog) { State->pImportDialog = _pDialog; });
+}
+
+pynote::core::application::C_IMPORT_CONTROLLER* CApplication::ImportController() const noexcept
+{
+	return(m_pState->ImportController.get());
 }
 
 bool CApplication::PublishDocumentChange(const std::string& _sDocumentId)

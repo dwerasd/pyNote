@@ -124,6 +124,18 @@ public:
 	// 원본 reveal_card(document_page.py:286~296) - 행을 선택·표시만 하고 편집면에는 연결하지
 	// 않는다. 필터에 가려 행이 없으면 false 를 돌리고 선택도 대기 중 휠 탐색도 건드리지 않는다.
 	bool RevealCard(const std::string& _sCardId);
+	// 원본 view_state/restore_view(document_page.py) - 모델 reset 전의 선택 카드와 세로 스크롤
+	// 위치를 적었다가 되돌린다.
+	struct S_VIEW_STATE
+	{
+		std::optional<std::string> sCardId;
+		int nScrollOffsetDip{ 0 };
+	};
+	S_VIEW_STATE ViewState() const;
+	void RestoreView(const S_VIEW_STATE& _State);
+	// 원본 reveal_created_card - 행이 있으면 카드 화면으로 돌아와 선택·표시한다. 편집 세션은
+	// 건드리지 않는다. 필터에 가렸으면 false 이고 아무것도 바꾸지 않는다.
+	bool RevealCreatedCard(const std::string& _sCardId);
 
 	bool OpenSelectedCard();
 	bool Save();

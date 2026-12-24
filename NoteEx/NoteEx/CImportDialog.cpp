@@ -151,6 +151,14 @@ bool C_IMPORT_DIALOG::RunModal(HINSTANCE _hInstance, HWND _hOwner)
 
 void C_IMPORT_DIALOG::Cancel() noexcept { this->close_(false); }
 
+void C_IMPORT_DIALOG::Block(HWND _hWnd)
+{
+	// 이미 꺼진 창은 다른 주인이 다시 켠다 - 여기서 목록에 넣지 않는다.
+	if (!m_hWnd || !::IsWindow(_hWnd) || !::IsWindowEnabled(_hWnd)) { return; }
+	::EnableWindow(_hWnd, FALSE);
+	m_Disabled.push_back(_hWnd);
+}
+
 bool C_IMPORT_DIALOG::IsOpen() const noexcept { return(m_hWnd != nullptr); }
 
 std::optional<std::wstring> C_IMPORT_DIALOG::SelectedPath() const
@@ -454,11 +462,15 @@ LRESULT CALLBACK C_IMPORT_WORKER_HOST::WindowProcedure(HWND _hWnd, UINT _uMessag
 
 bool pynote::shell::RunImportDialog(HINSTANCE _hInstance, HWND _hOwner,
 	app::C_IMPORT_CONTROLLER* _pController, const std::string& _sRequestWindowId,
-	const std::function<std::optional<std::string>()>& _ActiveDocumentId, S_IMPORT_DIALOG_PORTS _Ports)
+	const std::function<std::optional<std::string>()>& _ActiveDocumentId, S_IMPORT_DIALOG_PORTS _Ports,
+	const std::function<void(C_IMPORT_DIALOG*)>& _Running)
 {
 	if (!_pController) { return(false); }
 	C_IMPORT_DIALOG Dialog(std::move(_Ports));
-	if (!Dialog.RunModal(_hInstance, _hOwner)) { return(false); }
+	if (_Running) { _Running(&Dialog); }
+	const bool bAccepted = Dialog.RunModal(_hInstance, _hOwner);
+	if (_Running) { _Running(nullptr); }
+	if (!bAccepted) { return(false); }
 	const std::optional<std::wstring> Path = Dialog.SelectedPath();
 	if (!Path) { return(false); }
 	_pController->StartImport(_sRequestWindowId,

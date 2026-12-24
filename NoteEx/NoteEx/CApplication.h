@@ -8,6 +8,7 @@
 // 바꾸지만 이 헤더를 읽는 TU 중 그 멤버를 부르는 것은 없다(종전 CApplication.cpp 와 같다).
 #include "CChangeBus.h"
 #include "CDocumentPage.h"
+#include "CImportDialog.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/file_binding_service.h"
 #include "pynote/core/application/import_pipeline.h"
@@ -74,6 +75,9 @@ struct S_APPLICATION_SERVICES
 	// 비면 steady_clock 이다. 시험은 자기 시계를 넣어 나이 압력을 만든다.
 	std::function<std::int64_t()> DraftAgeClockUs;
 	std::function<std::int64_t()> DraftPerformanceClockNs;
+	// 가져오기 대화 상자의 "파일 선택" 이다(원본 QFileDialog.getOpenFileName). 비면 고른 파일이
+	// 없는 것으로 본다.
+	std::function<std::optional<std::wstring>(HWND _hOwner)> PickImportFile;
 };
 
 S_APPLICATION_SERVICES ProductionServices();
@@ -298,6 +302,10 @@ public:
 		const std::optional<std::string>& _sCardId);
 	// 원본 open_path(app.py:645~672).
 	bool OpenPath(const std::wstring& _sPath);
+	// 원본 MainWindow._open_import_dialog(main_window.py) - 요청 창의 "파일 가져오기" 메뉴다.
+	void ShowImportDialog(pynote::core::application::WINDOW_TOKEN _Requesting);
+	// 원본 WindowManager.import_controller(app.py). 초기화 전에는 nullptr 다.
+	pynote::core::application::C_IMPORT_CONTROLLER* ImportController() const noexcept;
 	// 원본 destructive_preflight(app.py:749~755) - 문서를 바꾸거나 지우기 전에 그 문서를 연
 	// 창의 편집기가 이탈을 승인하는지 묻는다. 연 창이 없으면 승인이다.
 	bool DestructivePreflight(const std::string& _sDocumentId);
