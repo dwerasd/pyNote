@@ -135,6 +135,8 @@ public:
 	void ShowDraftWriteFailed(const std::string& _sDraftId, const std::wstring& _sMessage);
 	bool Cleanup();
 	void DestroyNative();
+	// 원본 cleanup_empty_card_before_exit(main_window.py:330) - 실패·예외는 닫기를 막지 않는다.
+	void CleanupEmptyCardBeforeExit();
 	bool PreTranslateMessage(MSG* _pMessage);
 	static std::vector<ACCEL> RuntimeAccelerators();
 

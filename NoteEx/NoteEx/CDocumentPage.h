@@ -8,8 +8,10 @@
 #include "pynote/core/application/window_lifecycle.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +23,9 @@ namespace pynote::core::application
 	class C_FIRST_INPUT_CAPTURE;
 	class C_SAVE_COORDINATOR;
 	struct S_DOCUMENT_UI_STATE;
+	// 복구 질문의 인자·답 타입이다 - 범위 있는 열거형의 불투명 선언은 완전한 타입이다.
+	enum class E_DRAFT_DISPOSITION;
+	struct S_DRAFT_RECOVERY_CANDIDATE;
 }
 namespace pynote::core::domain
 {
@@ -59,6 +64,24 @@ public:
 	// 이력 화면의 복구 확인 상자와 복구 실패 알림(창, 제목, 본문). 기본값이 없다 - 셸이 건다.
 	using HistoryRestoreConfirm = std::function<bool(HWND, const std::wstring&, const std::wstring&)>;
 	using HistoryFailureNotice = std::function<void(HWND, const std::wstring&, const std::wstring&)>;
+	// 원본 _ask_recovery_choice 두 곳 - 시작 복구(app.py:1070)와 카드 열기(card_editor.py:1353)는
+	// 안내문만 다르다.
+	enum class E_RECOVERY_CONTEXT { Startup, OpenCard };
+	using RecoveryPrompt = std::function<pynote::core::application::E_DRAFT_DISPOSITION(
+		HWND _hOwner, const pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
+		E_RECOVERY_CONTEXT _eContext)>;
+	// 앱 실행 수명의 복구 상태다(원본 WindowManager 의 _recovery_dispositions 와
+	// _later_suppressed_card_ids). 모든 창의 페이지가 함께 본다.
+	struct S_RECOVERY_STATE
+	{
+		RecoveryPrompt Prompt;
+		// "나중에" 로 고른 카드. 그 카드를 직접 열면 빠진다.
+		std::set<std::string> LaterCardIds;
+		// 시작 때 정한 처분. 페이지가 자기 문서의 것을 받아 첫 진입에 한 번만 쓴다.
+		std::map<std::string, pynote::core::application::E_DRAFT_DISPOSITION> Dispositions;
+	};
+	// 시험 관측·장애 주입 자리(RevealObserver 와 같은 성격). 빈 카드를 지우기 직전에 부른다.
+	using CleanupObserver = std::function<void()>;
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -113,6 +136,17 @@ public:
 	bool OpenCard(const std::string& _sCardId);
 	bool PersistState(const std::optional<std::pair<int, int>>& _SplitSizesDip);
 	bool Cleanup();
+	// 기동 복구 상태를 건다(Init 앞). 걸지 않으면 남은 초안이 있는 카드는 편집기에 복원하지 않는다.
+	void SetRecoveryState(S_RECOVERY_STATE* _pState);
+	// 원본 resume_recovery_card(main_window.py:575) - 앱 주도 열기. 열린 다른 카드는 묻지 않고
+	// 초안을 보호한 뒤 놓는다.
+	bool ResumeRecoveryCard(const std::string& _sCardId);
+	// 지금 편집기에 연결된 카드.
+	std::optional<std::string> EditorCardId() const;
+	// 원본 cleanup_empty_card_before_exit(card_editor.py:595) - 깨끗한 빈 확정 카드를 휴지통으로
+	// 옮긴다. 삭제가 거부되거나 실패하면 false 다.
+	bool CleanupEmptyCardBeforeExit();
+	void SetCleanupObserver(CleanupObserver _Observer);
 	void Layout();
 
 	// 보기 메뉴 토글의 소비자다. 축소 규칙(살아남는 한 장)은 core 프로젝션이 소유한다.

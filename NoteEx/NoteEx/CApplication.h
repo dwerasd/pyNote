@@ -81,9 +81,17 @@ struct S_APPLICATION_SERVICES
 	// 가져오기 대화 상자의 "파일 선택" 이다(원본 QFileDialog.getOpenFileName). 비면 고른 파일이
 	// 없는 것으로 본다.
 	std::function<std::optional<std::wstring>(HWND _hOwner)> PickImportFile;
+	// 남은 recovery draft 의 처분(복구/버리기/나중에)을 묻는다. 비면 묻지 않고 초안을 그대로 둔다.
+	C_DOCUMENT_PAGE::RecoveryPrompt AskRecovery;
 };
 
 S_APPLICATION_SERVICES ProductionServices();
+
+// 원본 _ask_recovery_choice(app.py:1070, card_editor.py:1353) 의 상자 본문이다. 결선 상자가 쓰며
+// 창 없이 시험한다.
+std::wstring ComposeRecoveryQuestion(
+	const pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
+	C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT _eContext);
 
 // 기동 인자·두 번째 실행이 넘긴 경로를 여는 판정이다 - 원본 WindowManager.open_path
 // (app.py:660~684) + MainWindow.open_file_path(ui/main_window.py:1230~1253) +
@@ -270,6 +278,8 @@ public:
 	void Shutdown();
 
 	const S_APPLICATION_SERVICES& Services() const noexcept;
+	// 창의 페이지가 함께 보는 기동 복구 상태. 질문 함수가 없는 구성이면 nullptr 다.
+	C_DOCUMENT_PAGE::S_RECOVERY_STATE* RecoveryState() noexcept;
 	// 원본 WindowManager.windows - 살아 있는 창을 생성 순서대로 돌려준다.
 	std::vector<C_MAIN*> Windows() const;
 	bool MaintenanceTimerActive() const noexcept;

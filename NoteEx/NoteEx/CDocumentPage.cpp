@@ -205,6 +205,12 @@ struct C_DOCUMENT_PAGE::S_STATE
 	C_DOCUMENT_PAGE::DropErrorReporter DropReporter;
 	C_DOCUMENT_PAGE::RevealObserver Revealed;
 	std::uint64_t nDropSequence{};
+	// 기동 복구 상태(앱 소유). 원본 card_editor._recovery_dispositions 는 이 문서의 몫이며
+	// 첫 진입에 한 번 쓴다. 마지막 open_card 가 "나중에" 로 물러났으면 복원 실패가 아니다.
+	C_DOCUMENT_PAGE::S_RECOVERY_STATE* pRecovery{};
+	std::map<std::string, app::E_DRAFT_DISPOSITION> RecoveryDispositions;
+	bool bRecoveryDeclined{ false };
+	C_DOCUMENT_PAGE::CleanupObserver CleanupObserved;
 	// S5: 필터의 "현재 선택값" 은 core 가 아니라 페이지가 든다(선례 bMultiSelectionEnabled,
 	// spec §3.1.7) - core 는 값을 소유할 getter 를 얻지 않는다. 비영속(canon §2-6/native §2-7):
 	// S_DOCUMENT_UI_STATE 에 열이 없고 재오픈은 항상 "모든 출처" 로 보인다.
@@ -269,8 +275,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// S5: 원본 refresh() 의 두 메타 캐시를 같은 순서로 재계산한다(document_page.py:
 		// 238~262) - 방금 읽은 카드 목록 기준, ListActiveCards 성공 뒤·CancelPendingBrowse
 		// 앞이다(spec §3.4.2). 저장소 호출은 여기 한 곳뿐이고 그리기 경로에는 닿지 않는다
-		// (PLAN-W4-0047/0061 의 1만 장 타이밍 게이트 보호). list_drafts 기반 dirty 재구축
-		// 셋째 단계는 이식하지 않는다 - 재진입은 W6 편집기 결선(spec §3.4.2 선언된 이탈).
+		// (PLAN-W4-0047/0061 의 1만 장 타이밍 게이트 보호). list_drafts 기반 dirty 재구축은
+		// 아래 SetCards 뒤다.
 		std::unordered_map<std::string, int> RevisionCounts;
 		std::set<std::string> ReconstructionUnavailable;
 		for (const domain::S_CARD& Card : Cards)
@@ -294,6 +300,20 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 읽기가 실패하면 원본은 예외로 빠져나가 리셋에 닿지 않으므로 여기서도 취소하지 않는다.
 		CardList.CancelPendingBrowse();
 		Projection->SetCards(Cards);
+		// 원본 refresh()(document_page.py:250~256): 남은 초안이 있는 카드는 "편집 중" 이다.
+		std::vector<domain::S_DRAFT> Drafts;
+		if (pRepositories->ListDrafts(sDocumentId, &Drafts) == storage::E_REPO_RESULT::Ok)
+		{
+			std::set<std::string> DraftCardIds;
+			for (const domain::S_DRAFT& Draft : Drafts)
+			{
+				if (Draft.sCardId) { DraftCardIds.insert(*Draft.sCardId); }
+			}
+			for (const domain::S_CARD& Card : Cards)
+			{
+				Projection->SetCardDirty(Card.sId, DraftCardIds.contains(Card.sId));
+			}
+		}
 		if (_bModelReset) { CardList.OnModelReset(); }
 		else { CardList.OnProjectionChanged(); }
 		// 리셋 뒤 - 원본의 넷째, 별도 set_reconstruction_unavailable_ids 호출과 같다.
@@ -313,17 +333,79 @@ struct C_DOCUMENT_PAGE::S_STATE
 		if (!pOwner->RevealCard(*sCurrentCardId)) { History.SetCard(*sCurrentCardId); }
 	}
 
-	// 기동 복구 처분의 W3 자리(원본 app.py:893 _resolve_startup_recovery → main_window.py:994
-	// _startup_suppressed_card_ids): 복구 프롬프트(CAP-FI-013)는 W6 소유라 아직 없으므로 후보
-	// 전건을 LATER 로 처분한 것과 같게 — 후보 카드의 편집기 복원을 억제해 초안을 DB 에 보존한다.
+	// 기동 복구 처분의 억제 판정(원본 main_window.py:1034 _startup_suppressed_card_ids). 복구
+	// 상태를 건 앱은 "나중에" 로 고른 카드만 억제한다. 걸지 않은 페이지(질문 함수가 없는 구성)는
+	// 후보 전건을 "나중에" 로 친 것과 같게 복원을 억제해 초안을 DB 에 보존한다.
 	// nullopt = 후보 조회 저장소 실패(원본은 예외로 기동을 닫는다).
-	// CEILING: W6 에서 프롬프트 결과(RECOVER/DISCARD/LATER)의 앱 수준 억제 집합으로 대체.
 	std::optional<bool> editor_restore_suppressed(const std::string& _sCardId)
 	{
+		if (pRecovery) { return(pRecovery->LaterCardIds.contains(_sCardId)); }
 		const auto Candidates = pDraftCoordinator->RecoveryCandidates(sDocumentId);
 		if (Candidates.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return(std::nullopt); }
 		return(std::any_of(Candidates.Candidates.begin(), Candidates.Candidates.end(),
 			[&_sCardId](const app::S_DRAFT_RECOVERY_CANDIDATE& _Candidate) { return(_Candidate.Draft.sCardId == _sCardId); }));
+	}
+
+	// 원본 _candidate_for_card(card_editor.py) - 이 문서의 후보 중 그 카드의 첫 초안.
+	std::optional<app::S_DRAFT_RECOVERY_CANDIDATE> candidate_for_card_(const std::string& _sCardId)
+	{
+		const auto Result = pDraftCoordinator->RecoveryCandidates(sDocumentId);
+		if (Result.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return(std::nullopt); }
+		for (const app::S_DRAFT_RECOVERY_CANDIDATE& Candidate : Result.Candidates)
+		{
+			if (Candidate.Draft.sCardId == _sCardId) { return(Candidate); }
+		}
+		return(std::nullopt);
+	}
+
+	// 원본 open_card(card_editor.py:230~252): 시작 때 정한 처분을 첫 진입에 한 번 쓰고, 처분이
+	// 없는데 남은 초안이 있으면 그 자리에서 묻는다. "나중에" 는 열지 않는다.
+	app::S_DRAFT_OPERATION_RESULT open_draft_(const domain::S_CARD& _Card)
+	{
+		std::optional<app::E_DRAFT_DISPOSITION> Disposition;
+		if (auto Node = RecoveryDispositions.extract(_Card.sId)) { Disposition = Node.mapped(); }
+		auto Opened = pDraftCoordinator->OpenCard(_Card, Disposition);
+		// 처분 없이 NoOp 는 남은 초안이 있다는 뜻이다.
+		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::NoOp || Disposition) { return(Opened); }
+		app::E_DRAFT_DISPOSITION eChoice = app::E_DRAFT_DISPOSITION::Later;
+		if (pRecovery && pRecovery->Prompt)
+		{
+			const auto Candidate = this->candidate_for_card_(_Card.sId);
+			if (!Candidate) { return(Opened); }
+			eChoice = pRecovery->Prompt(hEditor, *Candidate,
+				C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT::OpenCard);
+		}
+		if (eChoice == app::E_DRAFT_DISPOSITION::Later)
+		{
+			bRecoveryDeclined = true;
+			return(Opened);
+		}
+		return(pDraftCoordinator->OpenCard(_Card, eChoice));
+	}
+
+	// 원본 open_card 의 꼬리(card_editor.py:254~262): 초안에서 이어 연 세션은 저장된 커서로
+	// 옮기고 목록에 "편집 중" 을 건다.
+	void apply_recovered_session_(const app::S_DRAFT_SESSION& _Session, bool _bReplaceEditor)
+	{
+		if (!sCurrentCardId || (!_Session.bDirty && _Session.nCursorPositionQchar == 0)) { return; }
+		if (_bReplaceEditor)
+		{
+			Editor.SetCursorPosition(static_cast<std::size_t>(
+				(std::max<std::int64_t>)(0, _Session.nCursorPositionQchar)));
+		}
+		if (!_Session.bDirty || Projection->IsCardDirty(*sCurrentCardId)) { return; }
+		Projection->SetCardDirty(*sCurrentCardId, true);
+		CardList.NotifyCardDirtyChanged(*sCurrentCardId);
+	}
+
+	// 원본 detach_session_quietly(card_editor.py:579~593): 묻지 않고 초안을 보호한 뒤 확정 없이
+	// 세션만 놓는다. 보호가 거부되면(조합 중·쓰기 실패) 지금 세션을 그대로 둔다.
+	bool detach_session_quietly_()
+	{
+		if (!sDraftId) { return(true); }
+		if (!pOwner->Protect()) { return(false); }
+		this->discard_session_for_deleted_card_();
+		return(true);
 	}
 
 	// 원본은 성공한 열기마다 card_connected -> _card_connected -> reveal_card 가 돌아, 연 카드
@@ -331,6 +413,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 	// 클릭의 열기(C_CARD_LIST::OpenKeepsSelection)만 넘긴다.
 	bool open_card(const std::string& _sCardId, bool _bReplaceEditor, bool _bReveal = true)
 	{
+		bRecoveryDeclined = false;
 		// 원본 can_leave_editor: 조합 중에는 다른 카드로 갈아타지 않는다 - 연결 전 빈 편집면의
 		// 조합도 같다. 같은 카드 다시 열기는 떠나는 것이 아니고, 본문을 바꾸지 않는 연결
 		// (_bReplaceEditor=false)은 첫 입력이 만든 카드를 잇는 자리라 지난다.
@@ -357,16 +440,19 @@ struct C_DOCUMENT_PAGE::S_STATE
 		{
 			return(false);
 		}
-		const auto Opened = pDraftCoordinator->OpenCard(Card);
+		const auto Opened = this->open_draft_(Card);
 		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Opened.Session) { return(false); }
 		sDraftId = Opened.Session->sDraftId;
 		sCurrentCardId = Card.sId;
 		// 앞 카드의 저장 실패 표시를 넘겨받지 않는다.
 		bCardSaveFailed = false;
+		// 원본 card_opened -> "나중에" 억제 해제(main_window.py:497).
+		if (pRecovery) { pRecovery->LaterCardIds.erase(Card.sId); }
 		if (_bReplaceEditor) { this->set_editor_text(Opened.Session->sText); }
 		// 새로 만들어진 카드는 이 갱신 뒤에야 프로젝션에 들어온다 - 선택은 그 다음이다.
 		// 원본의 열기는 모델을 리셋하지 않는다.
 		this->refresh_cards(false);
+		this->apply_recovered_session_(*Opened.Session, _bReplaceEditor);
 		// 원본 reveal_card: press·Enter 가 현재를 먼저 잡았어도 다중 선택을 접고 행을 화면에 들인다.
 		if (_bReveal) { this->select_current_card_(); }
 		// 원본은 성공한 열기의 끝에서 잔여 각이 0 이 된다 - card_connected -> _card_connected ->
@@ -685,6 +771,20 @@ bool C_DOCUMENT_PAGE::Init(
 	State.pSaveCoordinator = &_SaveCoordinator;
 	State.sWorkspaceId = std::move(_sWorkspaceId);
 	State.sDocumentId = std::move(_sDocumentId);
+	// 원본 _create_page(main_window.py:493~496): 이 문서의 카드에 정해 둔 처분만 넘긴다.
+	State.RecoveryDispositions.clear();
+	if (State.pRecovery)
+	{
+		for (const auto& [sCardId, eDisposition] : State.pRecovery->Dispositions)
+		{
+			domain::S_CARD Card;
+			if (_Repositories.GetCard(sCardId, &Card) == storage::E_REPO_RESULT::Ok &&
+				Card.sDocumentId == State.sDocumentId)
+			{
+				State.RecoveryDispositions.emplace(sCardId, eDisposition);
+			}
+		}
+	}
 	State.LeavePrompt = std::move(_LeavePrompt);
 	State.Projection = std::make_unique<domain::C_CARD_LIST_PROJECTION>();
 	State.CardList.Bind(*State.Projection);
@@ -942,8 +1042,10 @@ bool C_DOCUMENT_PAGE::Init(
 		// 복원한다. 사라진·삭제된 카드는 복원만 건너뛴다(창 생성 실패가 아니다).
 		if (!*Suppressed && eCard == storage::E_REPO_RESULT::Ok && !EditorCard.nDeletedAtUs)
 		{
-			if (!State.open_card(*UiState.sEditorCardId, true)) { this->Cleanup(); return(false); }
-			if (UiState.nEditorCursorQchar)
+			const bool bOpened = State.open_card(*UiState.sEditorCardId, true);
+			// 복구 질문에서 "나중에" 를 고른 것은 실패가 아니다 - 빈 편집면으로 페이지를 세운다.
+			if (!bOpened && !State.bRecoveryDeclined) { this->Cleanup(); return(false); }
+			if (bOpened && UiState.nEditorCursorQchar)
 			{
 				State.Editor.SetCursorPosition(static_cast<std::size_t>(
 					(std::max<std::int64_t>)(0, *UiState.nEditorCursorQchar)));
@@ -1199,6 +1301,54 @@ bool C_DOCUMENT_PAGE::Cleanup()
 	m_pState->Notifier = {};
 	m_pState->bCleaned = true;
 	return(bOk);
+}
+
+void C_DOCUMENT_PAGE::SetRecoveryState(S_RECOVERY_STATE* _pState)
+{
+	m_pState->pRecovery = _pState;
+}
+
+std::optional<std::string> C_DOCUMENT_PAGE::EditorCardId() const
+{
+	return(m_pState->sDraftId ? m_pState->sCurrentCardId : std::nullopt);
+}
+
+bool C_DOCUMENT_PAGE::ResumeRecoveryCard(const std::string& _sCardId)
+{
+	auto& State = *m_pState;
+	if (State.bCleaned) { return(false); }
+	domain::S_CARD Card;
+	if (State.pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
+		Card.sDocumentId != State.sDocumentId || Card.nDeletedAtUs) { return(false); }
+	// 원본 open_card(app_driven=True): 다른 카드가 열려 있으면 묻지 않고 초안을 보호한 뒤 놓는다.
+	if (State.sDraftId && State.sCurrentCardId != _sCardId && !State.detach_session_quietly_()) { return(false); }
+	return(this->OpenCard(_sCardId));
+}
+
+void C_DOCUMENT_PAGE::SetCleanupObserver(CleanupObserver _Observer)
+{
+	m_pState->CleanupObserved = std::move(_Observer);
+}
+
+bool C_DOCUMENT_PAGE::CleanupEmptyCardBeforeExit()
+{
+	auto& State = *m_pState;
+	// 원본 _cleanup_empty_card(card_editor.py:1233): 연결된 깨끗한 세션이고 조합 중이 아닐 때만.
+	if (State.bCleaned || !State.sDraftId || State.composing_()) { return(true); }
+	const auto Session = State.pDraftCoordinator->Session(*State.sDraftId);
+	if (!Session || !Session->sCardId || Session->bDirty) { return(true); }
+	domain::S_CARD Card;
+	// 원본 card.body.strip() - 공백만 있는 본문은 비었다.
+	if (State.pRepositories->GetCard(*Session->sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
+		Card.nDeletedAtUs || !domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(Card.sBody)) { return(true); }
+	if (State.CleanupObserved) { State.CleanupObserved(); }
+	domain::S_CARD Deleted;
+	if (State.pCardService->SoftDelete(Card.sId, Card.sCurrentRevisionId, true, std::nullopt, &Deleted) !=
+		app::E_CARD_SERVICE_RESULT::Ok) { return(false); }
+	// 원본 card_deleted -> _card_deleted(document_page.py:1204): 목록을 다시 읽고 다른 창에 알린다.
+	State.refresh_cards();
+	State.notify_change();
+	return(true);
 }
 
 void C_DOCUMENT_PAGE::Layout()

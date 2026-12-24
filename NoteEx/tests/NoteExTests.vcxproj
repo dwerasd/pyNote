@@ -233,6 +233,7 @@
 	<ClCompile Include="..\NoteEx\CTextEditorCommands.cpp" />
 	<ClCompile Include="harness\src\w5_find_test.cpp" />
 	<ClCompile Include="harness\src\w5_app_command_test.cpp" />
+	<ClCompile Include="harness\src\w6_app_recovery_test.cpp" />
 	<ClCompile Include="harness\src\w7_app_import_test.cpp" />
 	<ClCompile Include="harness\src\w6_app_history_test.cpp" />
   </ItemGroup>

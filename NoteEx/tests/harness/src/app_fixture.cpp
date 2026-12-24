@@ -270,6 +270,12 @@ namespace pynote::harness
 			PickOwners.push_back(_hOwner);
 			return(sPickedImportFile);
 		};
+		Services.AskRecovery = [this](HWND, const core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
+			C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT _eContext)
+		{
+			return(OnAskRecovery ? OnAskRecovery(_Candidate, _eContext)
+				: core::application::E_DRAFT_DISPOSITION::Later);
+		};
 		return(Services);
 	}
 

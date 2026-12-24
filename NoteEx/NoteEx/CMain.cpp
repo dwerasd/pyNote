@@ -397,6 +397,8 @@ void C_MAIN::abandon_document_()
 bool C_MAIN::open_page_()
 {
 	bind_card_list(m_DocumentPage, *m_pApplication);
+	// 기동 복구의 처분과 "나중에" 억제는 앱이 쥔다(원본 main_window.py:493~497).
+	m_DocumentPage.SetRecoveryState(m_pApplication->RecoveryState());
 	// 원본 can_leave_editor(card_editor.py:514~517) - 먼저 저장하고 저장이 실패했을 때만 묻는다.
 	auto LeavePrompt = [this](HWND _hEditor)
 	{
@@ -631,6 +633,19 @@ bool C_MAIN::Cleanup()
 void C_MAIN::DestroyNative()
 {
 	if (::IsWindow(this->m_hWnd)) { this->DestroyWindow(); }
+}
+
+void C_MAIN::CleanupEmptyCardBeforeExit()
+{
+	if (m_bCleaned) { return; }
+	try
+	{
+		if (!m_DocumentPage.CleanupEmptyCardBeforeExit())
+		{
+			DBGPRINT(L"빈 카드 정리에 실패했지만 닫기를 계속합니다");
+		}
+	}
+	catch (...) { DBGPRINT(L"창 종료 전 빈 카드 정리 중 예외가 났지만 닫기를 계속합니다"); }
 }
 
 bool C_MAIN::PreTranslateMessage(MSG* _pMessage)

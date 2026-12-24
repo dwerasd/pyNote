@@ -207,7 +207,51 @@ S_APPLICATION_SERVICES ProductionServices()
 		const C_THREAD_MODAL_GUARD Guard(_hOwner);
 		return(pynote::shell::PickImportFileWithSystemDialog(_hOwner));
 	};
+	// CEILING: AskLeave 와 같다 - 원본 단추 라벨(복구 / 버리기 / 나중에)과 접히는 상세 칸은
+	// comctl32 v6 TaskDialog 가 있어야 한다. 기본 단추는 원본처럼 복구이고 Esc·닫기는 나중에다.
+	Services.AskRecovery = [](HWND _hOwner,
+		const pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
+		C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT _eContext)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hOwner);
+		const int nChoice = ::MessageBoxW(_hOwner,
+			ComposeRecoveryQuestion(_Candidate, _eContext).c_str(),
+			L"미저장 초안 발견", MB_YESNOCANCEL | MB_ICONQUESTION | MB_APPLMODAL);
+		return(nChoice == IDYES ? pynote::core::application::E_DRAFT_DISPOSITION::Recover :
+			nChoice == IDNO ? pynote::core::application::E_DRAFT_DISPOSITION::Discard :
+			pynote::core::application::E_DRAFT_DISPOSITION::Later);
+	};
 	return(Services);
+}
+
+std::wstring ComposeRecoveryQuestion(
+	const pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
+	C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT _eContext)
+{
+	// CEILING: MessageBoxW 는 스크롤이 없다 - 비교 본문은 한쪽마다 8줄·400자까지만 보인다.
+	// 전체 비교는 스크롤 있는 상자가 있어야 한다.
+	const auto preview = [](const std::string& _sBody)
+	{
+		std::wstring sBody = error_text(_sBody);
+		std::size_t nKeep = 0;
+		for (int nLines = 0; nKeep < sBody.size() && nKeep < 400; ++nKeep)
+		{
+			if (sBody[nKeep] == L'\n' && ++nLines == 8) { break; }
+		}
+		if (nKeep == sBody.size()) { return(sBody); }
+		if (IS_HIGH_SURROGATE(sBody[nKeep - 1])) { --nKeep; }
+		return(sBody.substr(0, nKeep) + L"\n(이하 생략)");
+	};
+	std::wstring sText = _Candidate.bCommittedIsNewer
+		? L"확정본이 recovery draft보다 새롭습니다."
+		: L"확정본보다 새로운 recovery draft가 있습니다.";
+	sText += _eContext == C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT::Startup
+		? L"\n복구하면 초안 편집을 계속하고, 나중에는 초안을 보존합니다."
+		: L"\n복구하면 초안으로 편집을 계속합니다.";
+	sText += L"\n예: 복구 / 아니요: 버리기 / 취소: 나중에";
+	sText += L"\n\n[확정본]\n" + preview(_Candidate.sCommittedText);
+	sText += L"\n\n[recovery draft]\n" + preview(_Candidate.Draft.sDraftText);
+	return(sText);
 }
 
 struct CApplication::S_STATE : CMessageFilter
@@ -267,6 +311,9 @@ struct CApplication::S_STATE : CMessageFilter
 	std::vector<std::wstring> HeldPaths;
 	int nHoldDepth{ 0 };
 	bool bSessionEnding{ false };
+	// 기동 복구의 처분(모든 창의 페이지가 함께 본다)과 복구를 고른 후보다.
+	C_DOCUMENT_PAGE::S_RECOVERY_STATE Recovery;
+	std::vector<pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE> Recovered;
 
 	// ---- 파일 가져오기 ----
 	// 선언 역순으로 파괴된다: 컨트롤러 -> 작업 스레드 호스트(join) -> 작업 스레드가 읽는 파이프라인.
@@ -778,8 +825,74 @@ struct CApplication::S_STATE : CMessageFilter
 		return(!Windows.empty());
 	}
 
+	// 원본 _resolve_startup_recovery(app.py:978~1010): 창을 복원하기 전에 남은 초안마다 한 번 묻는다.
+	// 저장소 실패는 원본의 예외처럼 기동을 닫는다.
+	bool resolve_startup_recovery()
+	{
+		namespace app = pynote::core::application;
+		Recovery.Prompt = Services.AskRecovery;
+		if (!Recovery.Prompt) { return(true); }
+		const auto Found = DraftCoordinator->RecoveryCandidates();
+		if (Found.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return(false); }
+		for (const auto& Candidate : Found.Candidates)
+		{
+			const auto eChoice = Recovery.Prompt(nullptr, Candidate, C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT::Startup);
+			const auto& sCardId = Candidate.Draft.sCardId;
+			if (eChoice == app::E_DRAFT_DISPOSITION::Discard)
+			{
+				if (DraftCoordinator->ResolveCandidate(Candidate.Draft.sId, eChoice).eOutcome !=
+					app::E_DRAFT_OUTCOME::Ok) { return(false); }
+			}
+			else if (eChoice == app::E_DRAFT_DISPOSITION::Recover)
+			{
+				Recovered.push_back(Candidate);
+				if (sCardId) { Recovery.Dispositions[*sCardId] = eChoice; }
+			}
+			else if (sCardId) { Recovery.LaterCardIds.insert(*sCardId); }
+		}
+		return(true);
+	}
+
+	// 원본 _resume_recoveries(app.py:1012~1050): 복구를 고른 문서마다 소유 창(없으면 새 창)에서
+	// 표시 카드를 연다. 실패한 문서는 건너뛰며 초안은 남는다.
+	void resume_recoveries()
+	{
+		if (Recovered.empty()) { return; }
+		std::vector<std::pair<std::string, std::optional<std::string>>> Opened;
+		for (const auto& Entry : Windows)
+		{
+			if (const auto& sDocumentId = Entry.second->DocumentId())
+			{
+				Opened.emplace_back(*sDocumentId, Entry.second->DocumentPage().EditorCardId());
+			}
+		}
+		std::vector<pynote::core::domain::S_DOCUMENT> Documents;
+		std::set<std::string> Eligible;
+		if (!this->list_eligible_documents(&Documents, &Eligible)) { return; }
+		for (const auto& Plan : pynote::core::application::C_DRAFT_COORDINATOR::BuildRecoveryPlans(Recovered, Opened))
+		{
+			if (!Eligible.contains(Plan.sDocumentId)) { continue; }
+			pynote::core::application::WINDOW_TOKEN Token = 0;
+			const auto itOwner = DocumentWindows.find(Plan.sDocumentId);
+			if (itOwner != DocumentWindows.end()) { Token = itOwner->second; }
+			else if (!this->create_new_window(Plan.sDocumentId, nullptr, &Token) ||
+				!this->refresh_document_mapping()) { continue; }
+			C_MAIN* pWindow = this->find_window(Token);
+			if (!pWindow || pWindow->DocumentId() != Plan.sDocumentId) { continue; }
+			// 그 창의 편집기에 이미 후보 카드가 열려 있으면 그대로 둔다.
+			const auto Current = pWindow->DocumentPage().EditorCardId();
+			if (Current && (*Current == Plan.sDisplayCardId || std::find(Plan.DeferredCardIds.begin(),
+				Plan.DeferredCardIds.end(), *Current) != Plan.DeferredCardIds.end())) { continue; }
+			if (!pWindow->DocumentPage().ResumeRecoveryCard(Plan.sDisplayCardId))
+			{
+				DBGPRINT(L"복구 카드를 열지 못했습니다. 초안은 보존합니다");
+			}
+		}
+		Recovered.clear();
+	}
+
 	pynote::core::application::S_WINDOW_LIFECYCLE_PARTICIPANT participant(
-		pynote::core::application::WINDOW_TOKEN _Token)
+		pynote::core::application::WINDOW_TOKEN _Token, bool _bReportSaveFailure = false)
 	{
 		return {
 			_Token,
@@ -801,13 +914,26 @@ struct CApplication::S_STATE : CMessageFilter
 				const auto it = Windows.find(_Token);
 				return(it == Windows.end() ? pynote::core::application::E_LEAVE_RESULT::Denied : it->second->RequestLeave());
 			},
-			[this, _Token]() {
+			[this, _Token, _bReportSaveFailure]() {
 				const auto it = Windows.find(_Token);
-				return(it != Windows.end() && it->second->PersistState());
+				if (it == Windows.end()) { return(false); }
+				Database.SetLastError({});
+				if (it->second->PersistState()) { return(true); }
+				// 원본 closeEvent(main_window.py:445~448) - 창 닫기만 알린다(앱 종료 갈래는 상자가 없다).
+				if (_bReportSaveFailure && Services.ShowMessage)
+				{
+					std::wstring sReason = error_text(Database.LastError());
+					if (sReason.empty()) { sReason = L"작업 공간 상태나 창 위치를 저장하지 못했습니다."; }
+					Services.ShowMessage(it->second->m_hWnd, L"작업 상태 저장 실패", sReason, MB_ICONERROR);
+				}
+				return(false);
 			},
 			[this, _Token]() {
 				const auto it = Windows.find(_Token);
-				return(it == Windows.end() || it->second->Cleanup());
+				if (it == Windows.end()) { return(true); }
+				// 원본 closeEvent·can_quit_application: 깨끗한 빈 카드를 정리한 뒤 페이지를 내린다.
+				it->second->CleanupEmptyCardBeforeExit();
+				return(it->second->Cleanup());
 			},
 			[this, _Token]() {
 				// 원본 handle_window_close(app.py:817~828): 승인 뒤에도 다른 창이 남아 있고 종료 중이
@@ -1173,7 +1299,8 @@ CApplication::E_INITIALIZE_RESULT CApplication::Initialize(
 	// 순수 seam 은 전역 로거에 닿지 못한다 - 구독자 실패를 남길 자리를 여기서 준다.
 	m_pState->ChangeBus.SetErrorSink(
 		[](const std::string&) { DBGPRINT(L"문서 변경 구독자가 실패했습니다"); });
-	if (!m_pState->restore_windows())
+	// 복구 처분을 창보다 먼저 정한다(원본 restore_windows 의 순서).
+	if (!m_pState->resolve_startup_recovery() || !m_pState->restore_windows())
 	{
 		this->Shutdown();
 		return(E_INITIALIZE_RESULT::Failure);
@@ -1183,6 +1310,7 @@ CApplication::E_INITIALIZE_RESULT CApplication::Initialize(
 		this->Shutdown();
 		return(E_INITIALIZE_RESULT::Failure);
 	}
+	m_pState->resume_recoveries();
 	// 복원 창 → 자동 유지보수(원본 restore_windows 끝의 start_automatic_maintenance, app.py:584) →
 	// 기동 경로(app.py:1228~1231) 순이다. 검사·백업 전의 DB 에 기동 파일을 적지 않는다. 경로는
 	// 작업 공간을 대체하지 않는다.
@@ -1272,6 +1400,11 @@ void CApplication::Shutdown()
 
 const S_APPLICATION_SERVICES& CApplication::Services() const noexcept { return(m_pState->Services); }
 
+C_DOCUMENT_PAGE::S_RECOVERY_STATE* CApplication::RecoveryState() noexcept
+{
+	return(m_pState->Recovery.Prompt ? &m_pState->Recovery : nullptr);
+}
+
 std::vector<C_MAIN*> CApplication::Windows() const
 {
 	std::vector<C_MAIN*> Result;
@@ -1311,7 +1444,7 @@ void CApplication::RequestCloseWindow(pynote::core::application::WINDOW_TOKEN _T
 	}
 	// 마지막 창인지는 원본처럼 승인 뒤에(DeleteRestoration) 정한다(app.py:817~822). lifecycle 에는
 	// 늘 비마지막으로 넘긴다 - 질문 동안 다른 창이 닫혔을 수 있다.
-	const bool bClosed = m_pState->Lifecycle.CloseWindow(m_pState->participant(_Token), false);
+	const bool bClosed = m_pState->Lifecycle.CloseWindow(m_pState->participant(_Token, true), false);
 	if (bOnly) { --m_pState->nHoldDepth; }
 	if (bClosed && m_pState->live_window_count() == 0)
 	{

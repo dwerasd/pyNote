@@ -11,6 +11,7 @@
 
 #include "CApplication.h"
 #include "CMain.h"
+#include "pynote/core/application/draft_coordinator.h"
 
 #include <filesystem>
 #include <functional>
@@ -135,6 +136,10 @@ namespace pynote::harness
 		bool bHistoryRestoreAnswer{ true };
 		int nHistoryRestoreAsks{ 0 };
 		std::vector<std::wstring> HistoryFailures;
+		// 남은 초안 질문의 답이다. 비면 "나중에" 다.
+		std::function<core::application::E_DRAFT_DISPOSITION(
+			const core::application::S_DRAFT_RECOVERY_CANDIDATE&,
+			C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT)> OnAskRecovery;
 
 	private:
 		S_APPLICATION_SERVICES services_();
