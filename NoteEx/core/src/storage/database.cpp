@@ -96,6 +96,9 @@ namespace pynote::core::storage
 			return(false);
 		}
 
+		// 파이썬 sqlite3 연결의 기본 대기 5초와 같게 둔다. 0 이면 다른 연결이 쓰는 중일 때 즉시 실패한다.
+		::sqlite3_busy_timeout(m_pHandle, 5000);
+
 		// 외래키는 연결마다 꺼진 상태로 시작하므로 켜고 되읽어 확인한다.
 		// prepare 는 첫 문장만 준비하므로 설정과 확인을 한 문자열에 붙이지 않는다.
 		if (!this->Execute("PRAGMA foreign_keys = ON"))
@@ -191,7 +194,8 @@ namespace pynote::core::storage
 		// 커밋하지 않고 범위를 벗어나면 전부 되돌린다.
 		if (m_bActive)
 		{
-			m_Database.Execute("ROLLBACK");
+			// SQLite 가 이미 풀어 버린 트랜잭션에 ROLLBACK 을 던지면 실패 사유가 덮인다.
+			if (::sqlite3_get_autocommit(m_Database.Handle()) == 0) { m_Database.Execute("ROLLBACK"); }
 			m_bActive = false;
 		}
 	}

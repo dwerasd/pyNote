@@ -1,5 +1,9 @@
 ﻿#include "pynote/core/storage/repositories.h"
 
+#include "pynote/core/text/json_value.h"
+#include "sqlite_statement_detail.h"
+#include "../text/python_text_detail.h"
+
 #include <sqlite3/sqlite3.h>
 
 #include <chrono>
@@ -14,12 +18,14 @@
 
 namespace
 {
-	// u8 리터럴을 SQLite 가 받는 const char* 로 옮긴다. 이 기계에서 좁은 리터럴은 CP949 로
-	// 컴파일되므로(spec_TR2 §1(a)) SQL 원문은 전건 u8 리터럴이고 형 변환은 여기 한 곳뿐이다.
-	const char* as_sql(const char8_t* _pszSql)
-	{
-		return(reinterpret_cast<const char*>(_pszSql));
-	}
+	using pynote::core::storage::detail::C_STATEMENT;
+	using pynote::core::storage::detail::column_text;
+	using pynote::core::storage::detail::column_nullable_text;
+	using pynote::core::storage::detail::column_int64;
+	using pynote::core::storage::detail::column_nullable_int64;
+	using pynote::core::storage::detail::report_failure;
+	using pynote::core::storage::detail::run_done;
+	using pynote::core::text::detail::python_strip;
 
 	// 원본 time.time_ns() // 1_000 이식이다. system_clock 의 epoch 는 C++20 부터 Unix epoch 다.
 	std::int64_t now_epoch_us()
@@ -148,414 +154,13 @@ namespace
 		return(sResult);
 	}
 
-	// ---------------------------------------------------------------------------------------
-	// JSON. workspace_windows 의 탭 목록만 오가므로 원본 json 모듈 중 그 경로에 필요한 것만 담는다.
-	// 인코딩은 json.dumps(ensure_ascii=False, separators=(",", ":")) 와 같은 바이트를 낸다.
-	// ---------------------------------------------------------------------------------------
-	void json_append_string(std::string* _pOut, const std::string& _sValue)
-	{
-		_pOut->push_back('"');
-		for (char chRaw : _sValue)
-		{
-			const unsigned char ch = static_cast<unsigned char>(chRaw);
-			switch (ch)
-			{
-			case '"':  _pOut->append("\\\""); break;
-			case '\\': _pOut->append("\\\\"); break;
-			case '\b': _pOut->append("\\b");  break;
-			case '\f': _pOut->append("\\f");  break;
-			case '\n': _pOut->append("\\n");  break;
-			case '\r': _pOut->append("\\r");  break;
-			case '\t': _pOut->append("\\t");  break;
-			default:
-				if (ch < 0x20)
-				{
-					static const char HEX[] = "0123456789abcdef";
-					_pOut->append("\\u00");
-					_pOut->push_back(HEX[ch >> 4]);
-					_pOut->push_back(HEX[ch & 0x0fu]);
-				}
-				else
-				{
-					// ensure_ascii=False 라 UTF-8 바이트는 그대로 나간다.
-					_pOut->push_back(chRaw);
-				}
-				break;
-			}
-		}
-		_pOut->push_back('"');
-	}
-
+	// 창의 탭 목록을 json.dumps(ensure_ascii=False, separators=(",", ":")) 바이트로 낸다.
 	std::string json_encode_string_array(const std::vector<std::string>& _Values)
 	{
-		std::string sResult;
-		sResult.push_back('[');
-		for (std::size_t i = 0; i < _Values.size(); ++i)
-		{
-			if (i != 0) { sResult.push_back(','); }
-			json_append_string(&sResult, _Values[i]);
-		}
-		sResult.push_back(']');
-		return(sResult);
-	}
-
-	enum class E_JSON_KIND
-	{
-		Null,
-		Bool,
-		Number,
-		String,
-		Array,
-		Object
-	};
-
-	struct S_JSON_VALUE
-	{
-		E_JSON_KIND               eKind{ E_JSON_KIND::Null };
-		std::string               sText;   // String 일 때만 뜻이 있다(디코딩된 UTF-8).
-		std::vector<S_JSON_VALUE> Items;   // Array 일 때만 뜻이 있다.
-	};
-
-	// 원본이 쓰는 json.loads 중 이 경로에 필요한 만큼이다. 값 종류를 구별해야 하는 이유는
-	// 파싱 실패와 "파싱은 됐지만 문자열 배열이 아님"이 원본에서 서로 다른 사유로 갈라지기 때문이다.
-	class C_JSON_PARSER
-	{
-	public:
-		explicit C_JSON_PARSER(const std::string& _sText)
-			: m_sText(_sText)
-		{
-		}
-
-		bool ParseDocument(S_JSON_VALUE* _pValue)
-		{
-			this->skip_whitespace_();
-			if (!this->parse_value_(_pValue, 0)) { return(false); }
-			this->skip_whitespace_();
-			return(m_nPos == m_sText.size());
-		}
-
-	private:
-		// CEILING: 중첩 깊이 1000 을 넘으면 파싱 실패로 접는다. 원본은 같은 자리에서
-		// RecursionError 를 올려 호출부로 전파한다.
-		static const int MAX_DEPTH = 1000;
-
-		void skip_whitespace_()
-		{
-			while (m_nPos < m_sText.size())
-			{
-				const char ch = m_sText[m_nPos];
-				if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') { ++m_nPos; }
-				else { break; }
-			}
-		}
-
-		bool match_literal_(const char* _pszText)
-		{
-			const std::size_t nLength = std::char_traits<char>::length(_pszText);
-			if (m_sText.compare(m_nPos, nLength, _pszText) != 0) { return(false); }
-			m_nPos += nLength;
-			return(true);
-		}
-
-		bool parse_value_(S_JSON_VALUE* _pValue, int _nDepth)
-		{
-			if (_nDepth > MAX_DEPTH) { return(false); }
-			if (m_nPos >= m_sText.size()) { return(false); }
-
-			const char ch = m_sText[m_nPos];
-			if (ch == '"')
-			{
-				_pValue->eKind = E_JSON_KIND::String;
-				return(this->parse_string_(&_pValue->sText));
-			}
-			if (ch == '[') { return(this->parse_array_(_pValue, _nDepth)); }
-			if (ch == '{') { return(this->parse_object_(_pValue, _nDepth)); }
-			if (this->match_literal_("null"))  { _pValue->eKind = E_JSON_KIND::Null; return(true); }
-			if (this->match_literal_("true"))  { _pValue->eKind = E_JSON_KIND::Bool; return(true); }
-			if (this->match_literal_("false")) { _pValue->eKind = E_JSON_KIND::Bool; return(true); }
-
-			// 원본 json 은 기본 설정에서 NaN/Infinity/-Infinity 를 받는다.
-			if (this->match_literal_("NaN") || this->match_literal_("Infinity") || this->match_literal_("-Infinity"))
-			{
-				_pValue->eKind = E_JSON_KIND::Number;
-				return(true);
-			}
-			_pValue->eKind = E_JSON_KIND::Number;
-			return(this->parse_number_());
-		}
-
-		bool parse_array_(S_JSON_VALUE* _pValue, int _nDepth)
-		{
-			_pValue->eKind = E_JSON_KIND::Array;
-			++m_nPos;
-			this->skip_whitespace_();
-			if (m_nPos < m_sText.size() && m_sText[m_nPos] == ']') { ++m_nPos; return(true); }
-
-			for (;;)
-			{
-				this->skip_whitespace_();
-				S_JSON_VALUE Item;
-				if (!this->parse_value_(&Item, _nDepth + 1)) { return(false); }
-				_pValue->Items.push_back(std::move(Item));
-
-				this->skip_whitespace_();
-				if (m_nPos >= m_sText.size()) { return(false); }
-				if (m_sText[m_nPos] == ',') { ++m_nPos; continue; }
-				if (m_sText[m_nPos] == ']') { ++m_nPos; return(true); }
-				return(false);
-			}
-		}
-
-		bool parse_object_(S_JSON_VALUE* _pValue, int _nDepth)
-		{
-			_pValue->eKind = E_JSON_KIND::Object;
-			++m_nPos;
-			this->skip_whitespace_();
-			if (m_nPos < m_sText.size() && m_sText[m_nPos] == '}') { ++m_nPos; return(true); }
-
-			for (;;)
-			{
-				this->skip_whitespace_();
-				if (m_nPos >= m_sText.size() || m_sText[m_nPos] != '"') { return(false); }
-				std::string sKey;
-				if (!this->parse_string_(&sKey)) { return(false); }
-
-				this->skip_whitespace_();
-				if (m_nPos >= m_sText.size() || m_sText[m_nPos] != ':') { return(false); }
-				++m_nPos;
-
-				this->skip_whitespace_();
-				S_JSON_VALUE Ignored;
-				if (!this->parse_value_(&Ignored, _nDepth + 1)) { return(false); }
-
-				this->skip_whitespace_();
-				if (m_nPos >= m_sText.size()) { return(false); }
-				if (m_sText[m_nPos] == ',') { ++m_nPos; continue; }
-				if (m_sText[m_nPos] == '}') { ++m_nPos; return(true); }
-				return(false);
-			}
-		}
-
-		bool parse_number_()
-		{
-			const std::size_t nStart = m_nPos;
-			if (m_nPos < m_sText.size() && m_sText[m_nPos] == '-') { ++m_nPos; }
-
-			std::size_t nDigits = 0;
-			while (m_nPos < m_sText.size() && m_sText[m_nPos] >= '0' && m_sText[m_nPos] <= '9') { ++m_nPos; ++nDigits; }
-			if (nDigits == 0) { m_nPos = nStart; return(false); }
-
-			if (m_nPos < m_sText.size() && m_sText[m_nPos] == '.')
-			{
-				++m_nPos;
-				std::size_t nFraction = 0;
-				while (m_nPos < m_sText.size() && m_sText[m_nPos] >= '0' && m_sText[m_nPos] <= '9') { ++m_nPos; ++nFraction; }
-				if (nFraction == 0) { return(false); }
-			}
-			if (m_nPos < m_sText.size() && (m_sText[m_nPos] == 'e' || m_sText[m_nPos] == 'E'))
-			{
-				++m_nPos;
-				if (m_nPos < m_sText.size() && (m_sText[m_nPos] == '+' || m_sText[m_nPos] == '-')) { ++m_nPos; }
-				std::size_t nExponent = 0;
-				while (m_nPos < m_sText.size() && m_sText[m_nPos] >= '0' && m_sText[m_nPos] <= '9') { ++m_nPos; ++nExponent; }
-				if (nExponent == 0) { return(false); }
-			}
-			return(true);
-		}
-
-		void append_code_point_(std::string* _pOut, std::uint32_t _nCodePoint)
-		{
-			if (_nCodePoint < 0x80u)
-			{
-				_pOut->push_back(static_cast<char>(_nCodePoint));
-			}
-			else if (_nCodePoint < 0x800u)
-			{
-				_pOut->push_back(static_cast<char>(0xc0u | (_nCodePoint >> 6)));
-				_pOut->push_back(static_cast<char>(0x80u | (_nCodePoint & 0x3fu)));
-			}
-			else if (_nCodePoint < 0x10000u)
-			{
-				_pOut->push_back(static_cast<char>(0xe0u | (_nCodePoint >> 12)));
-				_pOut->push_back(static_cast<char>(0x80u | ((_nCodePoint >> 6) & 0x3fu)));
-				_pOut->push_back(static_cast<char>(0x80u | (_nCodePoint & 0x3fu)));
-			}
-			else
-			{
-				_pOut->push_back(static_cast<char>(0xf0u | (_nCodePoint >> 18)));
-				_pOut->push_back(static_cast<char>(0x80u | ((_nCodePoint >> 12) & 0x3fu)));
-				_pOut->push_back(static_cast<char>(0x80u | ((_nCodePoint >> 6) & 0x3fu)));
-				_pOut->push_back(static_cast<char>(0x80u | (_nCodePoint & 0x3fu)));
-			}
-		}
-
-		bool parse_hex4_(std::uint32_t* _pValue)
-		{
-			if (m_nPos + 4 > m_sText.size()) { return(false); }
-			std::uint32_t nValue = 0;
-			for (int i = 0; i < 4; ++i)
-			{
-				const char ch = m_sText[m_nPos + i];
-				std::uint32_t nDigit = 0;
-				if (ch >= '0' && ch <= '9')      { nDigit = static_cast<std::uint32_t>(ch - '0'); }
-				else if (ch >= 'a' && ch <= 'f') { nDigit = static_cast<std::uint32_t>(ch - 'a' + 10); }
-				else if (ch >= 'A' && ch <= 'F') { nDigit = static_cast<std::uint32_t>(ch - 'A' + 10); }
-				else { return(false); }
-				nValue = (nValue << 4) | nDigit;
-			}
-			m_nPos += 4;
-			*_pValue = nValue;
-			return(true);
-		}
-
-		bool parse_string_(std::string* _pOut)
-		{
-			++m_nPos;
-			for (;;)
-			{
-				if (m_nPos >= m_sText.size()) { return(false); }
-				const unsigned char ch = static_cast<unsigned char>(m_sText[m_nPos]);
-				if (ch == '"') { ++m_nPos; return(true); }
-
-				// 원본 디코더는 strict 기본값이라 제어문자를 그대로 담은 문자열을 거부한다.
-				if (ch < 0x20) { return(false); }
-
-				if (ch != '\\') { _pOut->push_back(m_sText[m_nPos]); ++m_nPos; continue; }
-
-				++m_nPos;
-				if (m_nPos >= m_sText.size()) { return(false); }
-				const char chEscape = m_sText[m_nPos];
-				++m_nPos;
-				switch (chEscape)
-				{
-				case '"':  _pOut->push_back('"');  break;
-				case '\\': _pOut->push_back('\\'); break;
-				case '/':  _pOut->push_back('/');  break;
-				case 'b':  _pOut->push_back('\b'); break;
-				case 'f':  _pOut->push_back('\f'); break;
-				case 'n':  _pOut->push_back('\n'); break;
-				case 'r':  _pOut->push_back('\r'); break;
-				case 't':  _pOut->push_back('\t'); break;
-				case 'u':
-				{
-					std::uint32_t nFirst = 0;
-					if (!this->parse_hex4_(&nFirst)) { return(false); }
-					if (nFirst >= 0xd800u && nFirst <= 0xdbffu)
-					{
-						// CEILING: 짝을 못 찾은 대행 코드는 파싱 실패로 접는다. 원본 파이썬은
-						// 문자열에 그대로 담을 수 있지만 UTF-8 std::string 으로는 표현할 수 없다.
-						if (m_nPos + 6 > m_sText.size()) { return(false); }
-						if (m_sText[m_nPos] != '\\' || m_sText[m_nPos + 1] != 'u') { return(false); }
-						m_nPos += 2;
-						std::uint32_t nSecond = 0;
-						if (!this->parse_hex4_(&nSecond)) { return(false); }
-						if (nSecond < 0xdc00u || nSecond > 0xdfffu) { return(false); }
-						const std::uint32_t nCodePoint =
-							0x10000u + ((nFirst - 0xd800u) << 10) + (nSecond - 0xdc00u);
-						this->append_code_point_(_pOut, nCodePoint);
-					}
-					else if (nFirst >= 0xdc00u && nFirst <= 0xdfffu)
-					{
-						return(false);
-					}
-					else
-					{
-						this->append_code_point_(_pOut, nFirst);
-					}
-					break;
-				}
-				default:
-					return(false);
-				}
-			}
-		}
-
-		const std::string& m_sText;
-		std::size_t        m_nPos{ 0 };
-	};
-
-	// ---------------------------------------------------------------------------------------
-	// 파이썬 str.strip() 이식. 인자 없는 strip 은 ASCII 공백이 아니라 유니코드 공백 전부를
-	// 걷어내므로(str.isspace() 기준) 검색어 정규화를 ASCII 로 좁히면 동작이 달라진다.
-	// ---------------------------------------------------------------------------------------
-	bool is_python_space(std::uint32_t _nCodePoint)
-	{
-		return((_nCodePoint >= 0x0009u && _nCodePoint <= 0x000du)
-			|| (_nCodePoint >= 0x001cu && _nCodePoint <= 0x001fu)
-			|| _nCodePoint == 0x0020u
-			|| _nCodePoint == 0x0085u
-			|| _nCodePoint == 0x00a0u
-			|| _nCodePoint == 0x1680u
-			|| (_nCodePoint >= 0x2000u && _nCodePoint <= 0x200au)
-			|| _nCodePoint == 0x2028u
-			|| _nCodePoint == 0x2029u
-			|| _nCodePoint == 0x202fu
-			|| _nCodePoint == 0x205fu
-			|| _nCodePoint == 0x3000u);
-	}
-
-	// 성공하면 코드포인트와 바이트 길이를 채운다. 잘못된 바이트열이면 실패다.
-	bool decode_utf8(const std::string& _sText, std::size_t _nPos, std::uint32_t* _pCodePoint, std::size_t* _pLength)
-	{
-		const std::size_t nSize = _sText.size();
-		if (_nPos >= nSize) { return(false); }
-
-		const unsigned char by0 = static_cast<unsigned char>(_sText[_nPos]);
-		std::size_t   nLength    = 0;
-		std::uint32_t nCodePoint = 0;
-		if (by0 < 0x80u)                      { nLength = 1; nCodePoint = by0; }
-		else if ((by0 & 0xe0u) == 0xc0u)      { nLength = 2; nCodePoint = by0 & 0x1fu; }
-		else if ((by0 & 0xf0u) == 0xe0u)      { nLength = 3; nCodePoint = by0 & 0x0fu; }
-		else if ((by0 & 0xf8u) == 0xf0u)      { nLength = 4; nCodePoint = by0 & 0x07u; }
-		else                                  { return(false); }
-
-		if (_nPos + nLength > nSize) { return(false); }
-		for (std::size_t i = 1; i < nLength; ++i)
-		{
-			const unsigned char by = static_cast<unsigned char>(_sText[_nPos + i]);
-			if ((by & 0xc0u) != 0x80u) { return(false); }
-			nCodePoint = (nCodePoint << 6) | (by & 0x3fu);
-		}
-
-		*_pCodePoint = nCodePoint;
-		*_pLength    = nLength;
-		return(true);
-	}
-
-	std::string python_strip(const std::string& _sText)
-	{
-		// (바이트 오프셋, 길이, 코드포인트) 를 앞에서부터 모아 두고 양끝을 판정한다.
-		std::vector<std::size_t>   Offsets;
-		std::vector<std::size_t>   Lengths;
-		std::vector<std::uint32_t> CodePoints;
-
-		std::size_t nPos = 0;
-		while (nPos < _sText.size())
-		{
-			std::uint32_t nCodePoint = 0;
-			std::size_t   nLength    = 0;
-			if (!decode_utf8(_sText, nPos, &nCodePoint, &nLength))
-			{
-				// 잘못된 바이트는 공백이 아닌 것으로 본다.
-				nCodePoint = 0xfffdu;
-				nLength    = 1;
-			}
-			Offsets.push_back(nPos);
-			Lengths.push_back(nLength);
-			CodePoints.push_back(nCodePoint);
-			nPos += nLength;
-		}
-
-		std::size_t nFirst = 0;
-		while (nFirst < CodePoints.size() && is_python_space(CodePoints[nFirst])) { ++nFirst; }
-		if (nFirst == CodePoints.size()) { return(std::string{}); }
-
-		std::size_t nLast = CodePoints.size() - 1;
-		while (nLast > nFirst && is_python_space(CodePoints[nLast])) { --nLast; }
-
-		const std::size_t nStart = Offsets[nFirst];
-		const std::size_t nEnd   = Offsets[nLast] + Lengths[nLast];
-		return(_sText.substr(nStart, nEnd - nStart));
+		pynote::core::text::S_JSON_VALUE Array;
+		Array.eKind = pynote::core::text::E_JSON_KIND::Array;
+		for (const std::string& sValue : _Values) { Array.Items.push_back(pynote::core::text::JsonString(sValue)); }
+		return(pynote::core::text::JsonDump(Array, pynote::core::text::E_JSON_STYLE::Compact));
 	}
 
 	// 원본 search_documents/search_cards 의 LIKE 이스케이프(:195, :228) 그대로다.
@@ -571,117 +176,6 @@ namespace
 			else                { sEscaped.push_back(ch); }
 		}
 		return("%" + sEscaped + "%");
-	}
-
-	// ---------------------------------------------------------------------------------------
-	// 준비된 문장 한 개. 소멸 시 finalize 한다.
-	// ---------------------------------------------------------------------------------------
-	class C_STATEMENT
-	{
-	public:
-		C_STATEMENT(sqlite3* _pHandle, const char8_t* _pszSql)
-		{
-			if (_pHandle == nullptr) { return; }
-			if (::sqlite3_prepare_v2(_pHandle, as_sql(_pszSql), -1, &m_pStmt, nullptr) != SQLITE_OK)
-			{
-				m_pStmt = nullptr;
-			}
-		}
-
-		~C_STATEMENT()
-		{
-			if (m_pStmt != nullptr) { ::sqlite3_finalize(m_pStmt); }
-		}
-
-		C_STATEMENT(const C_STATEMENT&) = delete;
-		C_STATEMENT& operator=(const C_STATEMENT&) = delete;
-
-		bool IsPrepared() const noexcept { return(m_pStmt != nullptr); }
-		bool BindOk() const noexcept { return(m_bBindOk); }
-		sqlite3_stmt* Handle() const noexcept { return(m_pStmt); }
-
-		void BindText(int _nIndex, std::string_view _sValue)
-		{
-			m_bBindOk = m_bBindOk && (::sqlite3_bind_text(
-				m_pStmt, _nIndex, _sValue.data(), static_cast<int>(_sValue.size()), SQLITE_TRANSIENT) == SQLITE_OK);
-		}
-
-		void BindNullableText(int _nIndex, const std::optional<std::string>& _Value)
-		{
-			if (!_Value.has_value())
-			{
-				m_bBindOk = m_bBindOk && (::sqlite3_bind_null(m_pStmt, _nIndex) == SQLITE_OK);
-				return;
-			}
-			this->BindText(_nIndex, *_Value);
-		}
-
-		void BindInt64(int _nIndex, std::int64_t _nValue)
-		{
-			m_bBindOk = m_bBindOk && (::sqlite3_bind_int64(m_pStmt, _nIndex, _nValue) == SQLITE_OK);
-		}
-
-		void BindNullableInt64(int _nIndex, const std::optional<std::int64_t>& _Value)
-		{
-			if (!_Value.has_value())
-			{
-				m_bBindOk = m_bBindOk && (::sqlite3_bind_null(m_pStmt, _nIndex) == SQLITE_OK);
-				return;
-			}
-			this->BindInt64(_nIndex, *_Value);
-		}
-
-		int Step() { return(::sqlite3_step(m_pStmt)); }
-
-	private:
-		sqlite3_stmt* m_pStmt{ nullptr };
-		bool          m_bBindOk{ true };
-	};
-
-	// ---------------------------------------------------------------------------------------
-	// 열 접근. 원본이 sqlite3.Row 로 이름 접근을 하므로 이식도 이름으로 찾는다.
-	// SELECT * 가 계약이라 열 위치를 코드에 박으면 스키마가 바뀔 때 조용히 어긋난다.
-	// ---------------------------------------------------------------------------------------
-	int column_index(sqlite3_stmt* _pStmt, const char* _pszName)
-	{
-		const int nCount = ::sqlite3_column_count(_pStmt);
-		for (int i = 0; i < nCount; ++i)
-		{
-			const char* pszColumn = ::sqlite3_column_name(_pStmt, i);
-			if (pszColumn != nullptr && std::string_view(pszColumn) == _pszName) { return(i); }
-		}
-		return(-1);
-	}
-
-	std::string column_text(sqlite3_stmt* _pStmt, const char* _pszName)
-	{
-		const int nIndex = column_index(_pStmt, _pszName);
-		if (nIndex < 0) { return(std::string{}); }
-		const unsigned char* pText = ::sqlite3_column_text(_pStmt, nIndex);
-		const int            nSize = ::sqlite3_column_bytes(_pStmt, nIndex);
-		if (pText == nullptr) { return(std::string{}); }
-		return(std::string(reinterpret_cast<const char*>(pText), static_cast<std::size_t>(nSize)));
-	}
-
-	std::optional<std::string> column_nullable_text(sqlite3_stmt* _pStmt, const char* _pszName)
-	{
-		const int nIndex = column_index(_pStmt, _pszName);
-		if (nIndex < 0 || ::sqlite3_column_type(_pStmt, nIndex) == SQLITE_NULL) { return(std::nullopt); }
-		return(column_text(_pStmt, _pszName));
-	}
-
-	std::int64_t column_int64(sqlite3_stmt* _pStmt, const char* _pszName)
-	{
-		const int nIndex = column_index(_pStmt, _pszName);
-		if (nIndex < 0) { return(0); }
-		return(::sqlite3_column_int64(_pStmt, nIndex));
-	}
-
-	std::optional<std::int64_t> column_nullable_int64(sqlite3_stmt* _pStmt, const char* _pszName)
-	{
-		const int nIndex = column_index(_pStmt, _pszName);
-		if (nIndex < 0 || ::sqlite3_column_type(_pStmt, nIndex) == SQLITE_NULL) { return(std::nullopt); }
-		return(::sqlite3_column_int64(_pStmt, nIndex));
 	}
 
 	// 모르는 철자는 실패다. 원본은 StrEnum 생성자가 ValueError 를 올리는 자리라 사유만 우리 말로 옮긴다.
@@ -822,21 +316,20 @@ namespace
 	{
 		const std::string sJson = column_text(_pStmt, "open_document_ids_json");
 
-		C_JSON_PARSER Parser(sJson);
-		S_JSON_VALUE  Decoded;
-		if (!Parser.ParseDocument(&Decoded))
+		pynote::core::text::S_JSON_VALUE Decoded;
+		if (!pynote::core::text::JsonParse(sJson, &Decoded))
 		{
 			_database.SetLastError("workspace_windows 탭 JSON을 읽지 못했습니다.");
 			return(false);
 		}
 
 		std::vector<std::string> OpenDocumentIds;
-		bool bValid = (Decoded.eKind == E_JSON_KIND::Array);
+		bool bValid = (Decoded.eKind == pynote::core::text::E_JSON_KIND::Array);
 		if (bValid)
 		{
-			for (const S_JSON_VALUE& Item : Decoded.Items)
+			for (const pynote::core::text::S_JSON_VALUE& Item : Decoded.Items)
 			{
-				if (Item.eKind != E_JSON_KIND::String) { bValid = false; break; }
+				if (Item.eKind != pynote::core::text::E_JSON_KIND::String) { bValid = false; break; }
 				OpenDocumentIds.push_back(Item.sText);
 			}
 		}
@@ -876,23 +369,6 @@ namespace
 		_pOut->sActiveDocumentId = std::move(sActiveDocumentId);
 		_pOut->nUpdatedAtUs      = column_int64(_pStmt, "updated_at_us");
 		return(true);
-	}
-
-	// 실패 사유를 연결의 LastError 에 옮긴다. C_DATABASE::Execute 가 sqlite3_exec 의 오류를
-	// 두는 자리와 같아야 저장 계층의 보고가 어느 경로에서든 같은 모양이 된다.
-	pynote::core::storage::E_REPO_RESULT report_failure(pynote::core::storage::C_DATABASE& _database)
-	{
-		if (!_database.IsOpen()) { _database.SetLastError("연결이 열려 있지 않습니다."); }
-		else { _database.SetLastError(::sqlite3_errmsg(_database.Handle())); }
-		return(pynote::core::storage::E_REPO_RESULT::Failed);
-	}
-
-	// 행을 돌려주지 않는 문장의 공통 실행 경로.
-	pynote::core::storage::E_REPO_RESULT run_done(pynote::core::storage::C_DATABASE& _database, C_STATEMENT& _Stmt)
-	{
-		if (!_Stmt.BindOk()) { return(report_failure(_database)); }
-		if (_Stmt.Step() != SQLITE_DONE) { return(report_failure(_database)); }
-		return(pynote::core::storage::E_REPO_RESULT::Ok);
 	}
 }
 

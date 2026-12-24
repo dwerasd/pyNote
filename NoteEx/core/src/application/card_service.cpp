@@ -1,8 +1,10 @@
-#include "pynote/core/application/card_service.h"
+﻿#include "pynote/core/application/card_service.h"
 
 #include "pynote/core/domain/paragraph_parser.h"
 #include "pynote/core/storage/database.h"
 #include "pynote/core/storage/repositories.h"
+#include "pynote/core/text/json_value.h"
+#include "../storage/sqlite_statement_detail.h"
 
 #include <algorithm>
 #include <sstream>
@@ -132,7 +134,10 @@ namespace pynote::core::application
 			[](const auto& left, const auto& right) { return left.nPositionKey < right.nPositionKey; })->nPositionKey;
 		const std::int64_t temporary = minimum - static_cast<std::int64_t>(_pCards->size()) - 1;
 		for (std::size_t index = 0; index < _pCards->size(); ++index) {
-			if (!(*_pCards)[index].sCurrentRevisionId.has_value()) { return E_CARD_SERVICE_RESULT::Failed; }
+			if (!(*_pCards)[index].sCurrentRevisionId.has_value()) {
+				m_Database.SetLastError("카드의 현재 리비전이 없습니다: " + (*_pCards)[index].sId);
+				return E_CARD_SERVICE_RESULT::Failed;
+			}
 			const auto result = m_Repositories.UpdateCardPosition((*_pCards)[index].sId,
 				temporary + static_cast<std::int64_t>(index), *(*_pCards)[index].sCurrentRevisionId);
 			if (result != storage::E_REPO_RESULT::Ok) { return from_repo_(result); }
@@ -252,7 +257,11 @@ namespace pynote::core::application
 	{
 		domain::S_CARD Initial;
 		auto result = this->require_active_card_(_sCardId, &Initial);
-		if (result != E_CARD_SERVICE_RESULT::Ok || !Initial.sCurrentRevisionId.has_value()) { return result; }
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+		if (!Initial.sCurrentRevisionId.has_value()) {
+			m_Database.SetLastError("카드의 현재 리비전이 없습니다: " + Initial.sId);
+			return E_CARD_SERVICE_RESULT::Failed;
+		}
 		if (_sBeforeCardId == std::optional<std::string>(_sCardId)) { *_pOut = Initial; return E_CARD_SERVICE_RESULT::Ok; }
 		const std::string expectedRevision = *Initial.sCurrentRevisionId;
 		const std::int64_t occurredAt = m_Clock();
@@ -261,7 +270,10 @@ namespace pynote::core::application
 		domain::S_CARD Card;
 		result = this->require_active_card_(_sCardId, &Card);
 		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
-		if (Card.sCurrentRevisionId != std::optional<std::string>(expectedRevision)) { return E_CARD_SERVICE_RESULT::Conflict; }
+		if (Card.sCurrentRevisionId != std::optional<std::string>(expectedRevision)) {
+			m_Database.SetLastError("이동 기준 리비전이 변경되었습니다: " + _sCardId);
+			return E_CARD_SERVICE_RESULT::Conflict;
+		}
 		std::vector<domain::S_CARD> Active;
 		result = this->active_cards_(Card.sDocumentId, &Active);
 		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
@@ -307,16 +319,26 @@ namespace pynote::core::application
 	{
 		domain::S_CARD Initial;
 		auto result = this->require_active_card_(_sCardId, &Initial);
-		if (result != E_CARD_SERVICE_RESULT::Ok || !Initial.sCurrentRevisionId.has_value()) { return result; }
-		const std::string expected = _sExpectedRevisionId.value_or(*Initial.sCurrentRevisionId);
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+		if (!_sExpectedRevisionId.has_value() && !Initial.sCurrentRevisionId.has_value()) {
+			m_Database.SetLastError("카드의 현재 리비전이 없습니다: " + Initial.sId);
+			return E_CARD_SERVICE_RESULT::Failed;
+		}
+		const std::string expected = _sExpectedRevisionId.has_value() ? *_sExpectedRevisionId : *Initial.sCurrentRevisionId;
 		const std::int64_t deletedAt = m_Clock();
 		storage::C_TRANSACTION Transaction(m_Database);
 		if (!Transaction.IsActive()) { return E_CARD_SERVICE_RESULT::Failed; }
 		domain::S_CARD Card;
 		result = this->require_active_card_(_sCardId, &Card);
 		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
-		if (Card.sCurrentRevisionId != std::optional<std::string>(expected)) { return E_CARD_SERVICE_RESULT::Conflict; }
-		if (_bRequireEmptyBody && !m_Parser.IsZeroParagraphInput(Card.sBody)) { return E_CARD_SERVICE_RESULT::Conflict; }
+		if (Card.sCurrentRevisionId != std::optional<std::string>(expected)) {
+			m_Database.SetLastError("삭제 기준 리비전이 변경되었습니다: " + _sCardId);
+			return E_CARD_SERVICE_RESULT::Conflict;
+		}
+		if (_bRequireEmptyBody && !m_Parser.IsZeroParagraphInput(Card.sBody)) {
+			m_Database.SetLastError("삭제 기준 본문이 비어 있지 않습니다: " + _sCardId);
+			return E_CARD_SERVICE_RESULT::Conflict;
+		}
 		std::vector<domain::S_CARD> Active;
 		result = this->active_cards_(Card.sDocumentId, &Active);
 		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
@@ -341,6 +363,114 @@ namespace pynote::core::application
 		repoResult = m_Repositories.TouchDocument(Card.sDocumentId, deletedAt);
 		if (repoResult != storage::E_REPO_RESULT::Ok || !Transaction.Commit()) { return E_CARD_SERVICE_RESULT::Failed; }
 		Card.nDeletedAtUs = deletedAt; *_pOut = Card;
+		return E_CARD_SERVICE_RESULT::Ok;
+	}
+
+	E_CARD_SERVICE_RESULT C_CARD_SERVICE::RestoreCard(const std::string& _sCardId, domain::S_CARD* _pOut)
+	{
+		domain::S_CARD Card;
+		const auto read_trashed = [&]() {
+			const auto repoResult = m_Repositories.GetCard(_sCardId, &Card);
+			if (repoResult == storage::E_REPO_RESULT::NotFound
+				|| (repoResult == storage::E_REPO_RESULT::Ok && !Card.nDeletedAtUs.has_value())) {
+				m_Database.SetLastError("휴지통 카드가 아닙니다: " + _sCardId);
+				return E_CARD_SERVICE_RESULT::NotFound;
+			}
+			return from_repo_(repoResult);
+		};
+		auto result = read_trashed();
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+		if (!Card.sCurrentRevisionId.has_value()) {
+			m_Database.SetLastError("카드의 현재 리비전이 없습니다: " + Card.sId);
+			return E_CARD_SERVICE_RESULT::Failed;
+		}
+		const std::string expected = *Card.sCurrentRevisionId;
+		const std::int64_t restoredAt = m_Clock();
+		storage::C_TRANSACTION Transaction(m_Database);
+		if (!Transaction.IsActive()) {
+			if (m_Database.IsOpen() && ::sqlite3_get_autocommit(m_Database.Handle()) == 0) {
+				m_Database.SetLastError("중첩 트랜잭션은 지원하지 않습니다.");
+			}
+			return E_CARD_SERVICE_RESULT::Failed;
+		}
+		result = read_trashed();
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+		if (Card.sCurrentRevisionId != std::optional<std::string>(expected)) {
+			m_Database.SetLastError("휴지통 복구 기준 리비전이 변경되었습니다: " + _sCardId);
+			return E_CARD_SERVICE_RESULT::Conflict;
+		}
+		std::vector<domain::S_CARD> Active;
+		result = this->active_cards_(Card.sDocumentId, &Active);
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+
+		text::S_JSON_VALUE Details;
+		Details.eKind = text::E_JSON_KIND::Object;
+		{
+			storage::detail::C_STATEMENT Stmt(m_Database.Handle(), u8R"SQL(
+                    SELECT details_json
+                    FROM edit_events
+                    WHERE card_id = ? AND event_type = 'delete'
+                    ORDER BY event_seq DESC
+                    LIMIT 1
+                    )SQL");
+			if (!Stmt.IsPrepared()) { return from_repo_(storage::detail::report_failure(m_Database)); }
+			Stmt.BindText(1, _sCardId);
+			if (!Stmt.BindOk()) { return from_repo_(storage::detail::report_failure(m_Database)); }
+			const int step = Stmt.Step();
+			if (step == SQLITE_ROW) {
+				if (!text::JsonParse(storage::detail::column_text(Stmt.Handle(), "details_json"), &Details)) {
+					m_Database.SetLastError("JSON 해석에 실패했습니다: edit_events.details_json");
+					return E_CARD_SERVICE_RESULT::Invalid;
+				}
+			}
+			else if (step != SQLITE_DONE) { return from_repo_(storage::detail::report_failure(m_Database)); }
+		}
+		if (Details.eKind != text::E_JSON_KIND::Object) {
+			m_Database.SetLastError("사건 상세가 객체가 아닙니다: " + _sCardId);
+			return E_CARD_SERVICE_RESULT::Failed;
+		}
+		const auto neighbor = [&Details](const char* key) {
+			const text::S_JSON_VALUE* value = Details.Find(key);
+			return value != nullptr ? *value : text::S_JSON_VALUE{};
+		};
+		text::S_JSON_VALUE right = neighbor("right_neighbor_id");
+		text::S_JSON_VALUE left = neighbor("left_neighbor_id");
+
+		const auto index_of = [&Active](const text::S_JSON_VALUE& id) {
+			if (id.eKind == text::E_JSON_KIND::String) {
+				for (std::size_t index = 0; index < Active.size(); ++index) {
+					if (Active[index].sId == id.sText) { return std::optional<std::size_t>(index); }
+				}
+			}
+			return std::optional<std::size_t>();
+		};
+		std::size_t insertIndex = Active.size();
+		if (const auto rightIndex = index_of(right)) { insertIndex = *rightIndex; }
+		if (insertIndex == Active.size()) {
+			if (const auto leftIndex = index_of(left)) { insertIndex = *leftIndex + 1; }
+		}
+		std::vector<std::int64_t> Positions;
+		result = this->allocate_positions_(&Active, insertIndex, 1, &Positions);
+		if (result != E_CARD_SERVICE_RESULT::Ok) { return result; }
+
+		text::S_JSON_VALUE EventDetails;
+		EventDetails.eKind = text::E_JSON_KIND::Object;
+		EventDetails.Set("restored_position_key", text::JsonInteger(Positions[0]));
+		EventDetails.Set("left_neighbor_id", std::move(left));
+		EventDetails.Set("right_neighbor_id", std::move(right));
+		domain::S_EDIT_EVENT Event;
+		Event.sEventId = m_IdFactory(); Event.sDocumentId = Card.sDocumentId; Event.sCardId = Card.sId;
+		Event.eEventType = domain::E_EVENT_TYPE::Restore; Event.eSource = domain::E_EVENT_SOURCE::Restore;
+		Event.nOccurredAtUs = restoredAt;
+		Event.sDetailsJson = text::JsonDump(EventDetails, text::E_JSON_STYLE::Default);
+		domain::S_EDIT_EVENT StoredEvent;
+		auto repoResult = m_Repositories.CreateEvent(Event, &StoredEvent);
+		if (repoResult != storage::E_REPO_RESULT::Ok) { return from_repo_(repoResult); }
+		repoResult = m_Repositories.UpdateCardDeletedState(Card.sId, Positions[0], std::nullopt, expected);
+		if (repoResult != storage::E_REPO_RESULT::Ok) { return from_repo_(repoResult); }
+		repoResult = m_Repositories.TouchDocument(Card.sDocumentId, restoredAt);
+		if (repoResult != storage::E_REPO_RESULT::Ok || !Transaction.Commit()) { return E_CARD_SERVICE_RESULT::Failed; }
+		Card.nPositionKey = Positions[0]; Card.nDeletedAtUs.reset(); *_pOut = Card;
 		return E_CARD_SERVICE_RESULT::Ok;
 	}
 

@@ -77,6 +77,12 @@
     <ClInclude Include="include\pynote\core\application\draft_coordinator.h" />
     <ClInclude Include="include\pynote\core\application\save_coordinator.h" />
     <ClInclude Include="include\pynote\core\application\file_binding_service.h" />
+    <ClInclude Include="include\pynote\core\application\purge_service.h" />
+    <ClInclude Include="include\pynote\core\application\history_service.h" />
+    <ClInclude Include="include\pynote\core\application\document_service.h" />
+    <ClInclude Include="include\pynote\core\text\json_value.h" />
+    <ClInclude Include="src\text\python_text_detail.h" />
+    <ClInclude Include="src\storage\sqlite_statement_detail.h" />
     <ClInclude Include="src\application\python_casefold_15_1.inc" />
     <ClInclude Include="src\application\utf_codec_detail.h" />
     <ClInclude Include="src\domain\enum_spelling.h" />
@@ -134,6 +140,10 @@
     <ClCompile Include="src\application\draft_coordinator.cpp" />
     <ClCompile Include="src\application\save_coordinator.cpp" />
     <ClCompile Include="src\application\file_binding_service.cpp" />
+    <ClCompile Include="src\application\purge_service.cpp" />
+    <ClCompile Include="src\application\history_service.cpp" />
+    <ClCompile Include="src\application\document_service.cpp" />
+    <ClCompile Include="src\text\json_value.cpp" />
     <ClCompile Include="..\third_party\cctz\src\civil_time_detail.cc"><WarningLevel>TurnOffAllWarnings</WarningLevel></ClCompile>
     <ClCompile Include="..\third_party\cctz\src\time_zone_fixed.cc"><WarningLevel>TurnOffAllWarnings</WarningLevel></ClCompile>
     <ClCompile Include="..\third_party\cctz\src\time_zone_format.cc"><WarningLevel>TurnOffAllWarnings</WarningLevel></ClCompile>

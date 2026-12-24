@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "pynote/core/domain/models.h"
 
@@ -54,6 +54,8 @@ namespace pynote::core::application
 			bool _bRequireEmptyBody,
 			const std::optional<std::string>& _sDiscardDraftId,
 			domain::S_CARD* _pOut);
+		// 휴지통 카드를 삭제 사건의 이웃 힌트 자리로 되돌린다(원본 restore_card).
+		E_CARD_SERVICE_RESULT RestoreCard(const std::string& _sCardId, domain::S_CARD* _pOut);
 		E_CARD_SERVICE_RESULT ListActiveCards(
 			const std::string& _sDocumentId,
 			E_CARD_SORT_MODE _eSortMode,
