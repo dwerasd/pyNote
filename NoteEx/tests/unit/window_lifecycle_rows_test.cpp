@@ -45,17 +45,23 @@ namespace
 	}
 }
 
-TEST_CASE("PLAN-W3-0032 a cleanup that reports failure never blocks a window close", "[W3-multi-window-lifecycle][PLAN-W3-0032]")
+// 아래 세 행은 닫기의 제어 흐름만 본다. 닫을 때 빈 카드를 지우는 동작은 아직 구현되지 않았고
+// (C_DOCUMENT_PAGE::Cleanup 은 카드를 지우지 않는다) 정리 참가자는 시험의 대역이다. 원본이 보는
+// 카드 잔존·삭제 이벤트 부재·로그는 그 동작이 생긴 뒤에 본다.
+// 대응 원본: tests/ui/test_multiwindow.py::test_empty_cleanup_failure_never_blocks_window_or_app_exit[window-false]
+TEST_CASE("PLAN-W3-0032 a cleanup that reports failure never blocks a window close (control flow only)", "[W3-multi-window-lifecycle][PLAN-W3-0032]")
 {
 	close_with_failed_cleanup([]() { return(false); }, false);
 }
 
-TEST_CASE("PLAN-W3-0033 a cleanup that throws never blocks a window close", "[W3-multi-window-lifecycle][PLAN-W3-0033]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_empty_cleanup_failure_never_blocks_window_or_app_exit[window-exception]
+TEST_CASE("PLAN-W3-0033 a cleanup that throws never blocks a window close (control flow only)", "[W3-multi-window-lifecycle][PLAN-W3-0033]")
 {
 	close_with_failed_cleanup([]() -> bool { throw std::runtime_error("injected delete"); }, true);
 }
 
-TEST_CASE("PLAN-W3-0036 the last window still closes when the page cleanup entry point throws", "[W3-multi-window-lifecycle][PLAN-W3-0036]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_window_close_continues_when_page_cleanup_entrypoint_raises
+TEST_CASE("PLAN-W3-0036 the last window still closes when the page cleanup entry point throws (control flow only)", "[W3-multi-window-lifecycle][PLAN-W3-0036]")
 {
 	application::C_WINDOW_LIFECYCLE Lifecycle;
 	std::vector<std::string> Log;
@@ -70,6 +76,7 @@ TEST_CASE("PLAN-W3-0036 the last window still closes when the page cleanup entry
 	CHECK_FALSE(Lifecycle.AcceptsNewWindows());
 }
 
+// 대응 원본: 없음. 직접 대응하는 파이썬 시험이 없고 app.py WindowManager.can_quit_application 의 보호 선행을 본다.
 TEST_CASE("a refused application quit has already protected every window", "[W3-multi-window-lifecycle]")
 {
 	application::C_WINDOW_LIFECYCLE Lifecycle;
@@ -81,6 +88,7 @@ TEST_CASE("a refused application quit has already protected every window", "[W3-
 	CHECK(Lifecycle.AcceptsNewWindows());
 }
 
+// 대응 원본: 없음. 직접 대응하는 파이썬 시험이 없고 app.py WindowManager 의 창-문서 소유 표를 본다.
 TEST_CASE("rebinding a window moves its document ownership", "[W3-multi-window-lifecycle]")
 {
 	application::C_WINDOW_REGISTRY Registry;

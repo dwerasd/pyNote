@@ -126,6 +126,44 @@ TEST_CASE("게시된 메시지는 펌프가 돌아야만 전달된다", "[harnes
     REQUIRE(window.count_of(kPostedMessage) == 3u);
 }
 
+// 대응 원본: 없음 - 시험 하네스 자체의 계약이다.
+// 실물 입력은 합성할 수 없어 판정 함수만 출처별로 본다. 실제 장치에서 온 메시지가
+// IMO_HARDWARE 로 읽히는지는 이 시험이 확인하지 않는다.
+TEST_CASE("하네스 펌프의 판정은 실물 키보드·마우스·휠 입력만 버린다", "[harness][win32]")
+{
+    const UINT inputs[] = {WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_SYSKEYDOWN, WM_UNICHAR,
+                           WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
+                           WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE};
+    for (const UINT message : inputs) {
+        CAPTURE(message);
+        CHECK(harness::is_hardware_input(message, IMO_HARDWARE));
+        CHECK_FALSE(harness::is_hardware_input(message, IMO_UNAVAILABLE));
+        CHECK_FALSE(harness::is_hardware_input(message, IMO_INJECTED));
+        CHECK_FALSE(harness::is_hardware_input(message, IMO_SYSTEM));
+    }
+    for (const UINT message : {UINT{WM_PAINT}, UINT{WM_TIMER}, UINT{WM_COMMAND}, UINT{WM_APP},
+                               UINT{WM_SETFOCUS}, UINT{WM_MOUSELEAVE}}) {
+        CAPTURE(message);
+        CHECK_FALSE(harness::is_hardware_input(message, IMO_HARDWARE));
+    }
+}
+
+// 대응 원본: 없음 - 시험 하네스 자체의 계약이다.
+TEST_CASE("시험이 게시한 키·마우스·휠 메시지는 펌프를 그대로 지난다", "[harness][win32]")
+{
+    harness::TestWindow window;
+    const UINT inputs[] = {WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                           WM_MOUSEWHEEL, WM_NCMOUSEMOVE};
+    for (const UINT message : inputs) {
+        REQUIRE(::PostMessageW(window.hwnd(), message, 0, 0) != FALSE);
+    }
+    harness::drain_messages();
+    for (const UINT message : inputs) {
+        CAPTURE(message);
+        CHECK(window.received(message));
+    }
+}
+
 TEST_CASE("유계 대기는 술어가 참이 되지 않아도 예산 안에서 끝난다", "[harness][win32]")
 {
     const std::chrono::milliseconds budget(50);

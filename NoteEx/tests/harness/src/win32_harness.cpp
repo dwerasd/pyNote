@@ -161,6 +161,28 @@ void TestWindow::clear_messages() noexcept
     messages_.clear();
 }
 
+bool is_hardware_input(UINT message, INPUT_MESSAGE_ORIGIN_ID origin) noexcept
+{
+    if (origin != IMO_HARDWARE) {
+        return false;
+    }
+    return (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+           (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||  // 휠 포함
+           (message >= WM_NCMOUSEMOVE && message <= WM_NCXBUTTONDBLCLK);
+}
+
+bool dispatch_peeked_message(const MSG& message)
+{
+    INPUT_MESSAGE_SOURCE source = {};
+    if (::GetCurrentInputMessageSource(&source) != FALSE &&
+        is_hardware_input(message.message, source.originId)) {
+        return false;
+    }
+    ::TranslateMessage(&message);
+    ::DispatchMessageW(&message);
+    return true;
+}
+
 std::size_t drain_messages(std::size_t max_messages)
 {
     std::size_t dispatched = 0;
@@ -168,9 +190,9 @@ std::size_t drain_messages(std::size_t max_messages)
 
     // WM_QUIT 도 다른 메시지와 같이 배수한다 — 이 하네스는 프로세스를 종료시키지 않는다.
     while (dispatched < max_messages && ::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != FALSE) {
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-        ++dispatched;
+        if (dispatch_peeked_message(msg)) {
+            ++dispatched;
+        }
     }
 
     // 상한에 걸렸어도 큐가 마침 비었으면 정상 배수다 — 잔량이 남아 있을 때만 폭주로 본다.

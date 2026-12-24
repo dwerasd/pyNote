@@ -85,10 +85,17 @@ namespace
 		return(Title);
 	}
 
-	bool quit_posted()
+	// 게시된 메시지를 전달하며 비우다 WM_QUIT 을 만나면 참이다. 종료는 창의 은퇴 메시지가 처리돼야
+	// 게시되므로 큐를 들여다보기만 해서는 보이지 않는다.
+	bool pump_until_quit()
 	{
 		MSG Message{};
-		return(::PeekMessageW(&Message, nullptr, WM_QUIT, WM_QUIT, PM_NOREMOVE) != FALSE);
+		for (int i = 0; i < 4096 && ::PeekMessageW(&Message, nullptr, 0, 0, PM_REMOVE); ++i)
+		{
+			if (Message.message == WM_QUIT) { return(true); }
+			pynote::harness::dispatch_peeked_message(Message);
+		}
+		return(false);
 	}
 
 	// 창이 가진 문서의 유일한 카드에 걸린 결속 경로다.
@@ -103,7 +110,8 @@ namespace
 	}
 }
 
-TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_app_context_entrypoint_creates_pre_migration_backup
+TEST_CASE("PLAN-W1-0024application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Backups = Fixture.Root() / L"migration-backups";
@@ -112,9 +120,9 @@ TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into th
 		storage::C_DATABASE Legacy;
 		REQUIRE(Legacy.Open(utf8_path(Fixture.Locations().Database)));
 		REQUIRE(Legacy.Execute(
-			"CREATE TABLE schema_version(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, "
-			"applied_at_us INTEGER NOT NULL)"));
-		REQUIRE(Legacy.Execute("INSERT INTO schema_version(id, version, applied_at_us) VALUES (1, 0, 0)"));
+			u8"CREATE TABLE schema_version(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, "
+			u8"applied_at_us INTEGER NOT NULL)"_s));
+		REQUIRE(Legacy.Execute(u8"INSERT INTO schema_version(id, version, applied_at_us) VALUES (1, 0, 0)"_s));
 	}
 	Fixture.SeedDeviceSettings("backup/location=s:" + hex(utf8_path(Backups)) + "\n");
 
@@ -127,7 +135,8 @@ TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into th
 	CHECK(files_containing(Backups, L".pre-migration-").size() == 1);
 }
 
-TEST_CASE("PLAN-W1-0025 automatic maintenance checks integrity before backup and reports the failure", "[W3-app][PLAN-W1-0025]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_periodic_backup_checks_integrity_first_and_reports_failure
+TEST_CASE("PLAN-W1-0025automatic maintenance checks integrity before backup and reports the failure", "[W3-app][PLAN-W1-0025]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Backups = Fixture.Locations().Database.parent_path() / L"backups";
@@ -142,11 +151,11 @@ TEST_CASE("PLAN-W1-0025 automatic maintenance checks integrity before backup and
 	SECTION("a failed quick check skips the backup until the database is healthy again")
 	{
 		// CHECK 제약을 어긴 행은 PRAGMA quick_check 가 잡는다.
-		Fixture.Execute("CREATE TABLE injected_probe(value INTEGER CHECK (value > 0))");
+		Fixture.Execute(u8"CREATE TABLE injected_probe(value INTEGER CHECK (value > 0))"_s);
 		Fixture.WithDatabase([](storage::C_DATABASE& _Database, storage::C_REPOSITORIES&)
 		{
-			REQUIRE(_Database.Execute("PRAGMA ignore_check_constraints = ON"));
-			REQUIRE(_Database.Execute("INSERT INTO injected_probe(value) VALUES (-1)"));
+			REQUIRE(_Database.Execute(u8"PRAGMA ignore_check_constraints = ON"_s));
+			REQUIRE(_Database.Execute(u8"INSERT INTO injected_probe(value) VALUES (-1)"_s));
 		});
 		pynote::harness::C_DEBUG_OUTPUT_CAPTURE Log;
 		Fixture.Start();
@@ -168,14 +177,17 @@ TEST_CASE("PLAN-W1-0025 automatic maintenance checks integrity before backup and
 		CHECK(Fixture.Messages.size() == 2);
 		CHECK_FALSE(std::filesystem::exists(Backups));
 
-		Fixture.Execute("DELETE FROM injected_probe");
+		Fixture.Execute(u8"DELETE FROM injected_probe"_s);
 		send_message(C_APP_FIXTURE::Dispatcher(), WM_TIMER, 1, 0);
 		CHECK(Fixture.Messages.size() == 2);
 		CHECK(files_containing(Backups, L".auto-").size() == 1);
 	}
 }
 
-TEST_CASE("PLAN-W3-0001 the application starts runs its message loop and exits with code zero", "[W3-app][PLAN-W3-0001]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_root_launcher_starts_in_offscreen_smoke_mode
+// 원본은 런처를 프로세스로 띄워 종료 코드를 본다. 여기는 시험 프로세스 안의 앱 객체라
+// NoteEx.exe 의 종료 코드·wWinMain·명령줄 해석은 보지 않는다.
+TEST_CASE("PLAN-W3-0001the application starts runs its message loop and exits with code zero", "[W3-app][PLAN-W3-0001]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -189,7 +201,8 @@ TEST_CASE("PLAN-W3-0001 the application starts runs its message loop and exits w
 	CHECK(Fixture.Messages.empty());
 }
 
-TEST_CASE("PLAN-W3-0006 application quit is cancelled while a dirty window cannot be saved", "[W3-app][PLAN-W3-0006]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_application_quit_is_cancelled_before_about_to_quit_for_dirty_window
+TEST_CASE("PLAN-W3-0006application quit is cancelled while a dirty window cannot be saved", "[W3-app][PLAN-W3-0006]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sSecondDocument = Fixture.CreateDocument(u8"둘째 문서"_s, 1);
@@ -209,7 +222,8 @@ TEST_CASE("PLAN-W3-0006 application quit is cancelled while a dirty window canno
 	Fixture.Type(Second, L"둘째 창 미저장 본문");
 	REQUIRE(Fixture.Drafts(sFirstDocument).empty());
 	REQUIRE(Fixture.Drafts(sSecondDocument).empty());
-	Fixture.Execute("CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards BEGIN SELECT RAISE(ABORT, 'deny'); END");
+	Fixture.Execute(
+		u8"CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards BEGIN SELECT RAISE(ABORT, 'deny'); END"_s);
 
 	SECTION("keep editing")
 	{
@@ -217,7 +231,7 @@ TEST_CASE("PLAN-W3-0006 application quit is cancelled while a dirty window canno
 		command(Second, IDM_EXIT);
 
 		CHECK(Fixture.nLeaveAsks == 1);
-		CHECK_FALSE(quit_posted());
+		CHECK_FALSE(pump_until_quit());
 		Fixture.Pump();
 		REQUIRE(Fixture.WindowCount() == 2);
 		CHECK(First.DocumentPage().HasDirtySession());
@@ -232,19 +246,20 @@ TEST_CASE("PLAN-W3-0006 application quit is cancelled while a dirty window canno
 	}
 	SECTION("a window whose draft cannot be protected still leaves the other drafts protected")
 	{
-		Fixture.Execute("CREATE TRIGGER deny_draft BEFORE INSERT ON drafts WHEN NEW.document_id = '" +
-			sFirstDocument + "' BEGIN SELECT RAISE(ABORT, 'deny'); END");
+		Fixture.Execute(u8"CREATE TRIGGER deny_draft BEFORE INSERT ON drafts WHEN NEW.document_id = '"_s +
+			sFirstDocument + u8"' BEGIN SELECT RAISE(ABORT, 'deny'); END"_s);
 		command(Second, IDM_EXIT);
 		CHECK(Fixture.nLeaveAsks == 0);
-		CHECK_FALSE(quit_posted());
+		CHECK_FALSE(pump_until_quit());
 		CHECK(Fixture.WindowCount() == 2);
 		CHECK(Fixture.Drafts(sFirstDocument).empty());
 		CHECK(Fixture.Drafts(sSecondDocument).size() == 1);
 	}
-	Fixture.Execute("DROP TRIGGER deny_save");
+	Fixture.Execute(u8"DROP TRIGGER deny_save"_s);
 }
 
-TEST_CASE("PLAN-W3-0007 application quit saves a dirty window without asking and then quits", "[W3-app][PLAN-W3-0007]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_application_quit_auto_saves_dirty_window_and_requests_qt_quit
+TEST_CASE("PLAN-W3-0007application quit saves a dirty window without asking and then quits", "[W3-app][PLAN-W3-0007]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"자동저장 종료 문서"_s, 1);
@@ -270,7 +285,8 @@ TEST_CASE("PLAN-W3-0007 application quit saves a dirty window without asking and
 	CHECK(C_APP_FIXTURE::NativeMainWindowCount() == 0);
 }
 
-TEST_CASE("PLAN-W3-0011 a new window starts from the persisted multi selection option", "[W3-app][PLAN-W3-0011]")
+// 대응 원본: tests/ui/test_card_multi_selection.py::test_new_window_starts_from_the_persisted_option
+TEST_CASE("PLAN-W3-0011a new window starts from the persisted multi selection option", "[W3-app][PLAN-W3-0011]")
 {
 	C_APP_FIXTURE Fixture;
 	SECTION("enabled")
@@ -292,7 +308,8 @@ TEST_CASE("PLAN-W3-0011 a new window starts from the persisted multi selection o
 	}
 }
 
-TEST_CASE("PLAN-W3-0014 the multi selection option survives a fresh settings instance", "[W3-app][PLAN-W3-0014]")
+// 대응 원본: tests/ui/test_card_multi_selection.py::test_the_option_survives_a_fresh_settings_instance
+TEST_CASE("PLAN-W3-0014the multi selection option survives a fresh settings instance", "[W3-app][PLAN-W3-0014]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -314,7 +331,8 @@ TEST_CASE("PLAN-W3-0014 the multi selection option survives a fresh settings ins
 	CHECK(Fixture.Window(0).DocumentPage().MultiSelectionEnabled());
 }
 
-TEST_CASE("PLAN-W3-0021 switching the document replaces the page and keeps the window open", "[W3-app][PLAN-W3-0021]")
+// 대응 원본: tests/ui/test_editor_split_and_last_tab.py::test_switching_document_replaces_page_and_keeps_window_open
+TEST_CASE("PLAN-W3-0021switching the document replaces the page and keeps the window open", "[W3-app][PLAN-W3-0021]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sSecond = Fixture.CreateDocument(u8"둘째 문서"_s, 1);
@@ -352,7 +370,9 @@ TEST_CASE("PLAN-W3-0021 switching the document replaces the page and keeps the w
 	CHECK(*Window.DocumentId() == sSecond);
 }
 
-TEST_CASE("PLAN-W3-0044 a rename published from the document list refreshes the active status bar", "[W3-app][PLAN-W3-0044]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_document_list_state_publish_path_updates_active_status_bar
+// 앱 쪽 절반이다. 문서 목록의 이름 바꾸기는 시험이 직접 한다(저장소 UpdateDocument + 발행).
+TEST_CASE("PLAN-W3-0044 a rename published from the document list refreshes the active status bar (app half)", "[W3-app][PLAN-W3-0044]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"상태 변경 전"_s, 1);
@@ -371,7 +391,9 @@ TEST_CASE("PLAN-W3-0044 a rename published from the document list refreshes the 
 	CHECK(window_title(Window.m_hWnd) == sExpectedTitle);
 }
 
-TEST_CASE("PLAN-W3-0046 a purge refills the window and refreshes its status bar", "[W3-app][PLAN-W3-0046]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_purge_publish_path_updates_refilled_active_status_bar
+// 앱 쪽 절반이다. 휴지통 이동·영구 삭제·발행은 시험이 직접 한다.
+TEST_CASE("PLAN-W3-0046 a purge refills the window and refreshes its status bar (app half)", "[W3-app][PLAN-W3-0046]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sFallback = Fixture.CreateDocument(u8"purge 대체"_s, 1);
@@ -395,7 +417,8 @@ TEST_CASE("PLAN-W3-0046 a purge refills the window and refreshes its status bar"
 	CHECK(C_APP_FIXTURE::StatusText(Window) == L"1개 카드 · 12자 · 모든 변경 저장됨 · 로컬 DB");
 }
 
-TEST_CASE("PLAN-W3-9001 a bound path routes to the owning window across windows", "[W3-app][PLAN-W3-9001]")
+// 대응 원본: tests/ui/test_file_open_launch.py::test_bound_path_routes_to_the_owning_window_across_windows
+TEST_CASE("PLAN-W3-9001a bound path routes to the owning window across windows", "[W3-app][PLAN-W3-9001]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -431,7 +454,8 @@ TEST_CASE("PLAN-W3-9001 a bound path routes to the owning window across windows"
 	CHECK(Fixture.Fronted.back() == Fixture.Window(1).m_hWnd);
 }
 
-TEST_CASE("PLAN-W3-9002 the first run opens each path in a new window and activates the last", "[W3-app][PLAN-W3-9002]")
+// 대응 원본: tests/ui/test_file_open_launch.py::test_first_run_opens_each_path_in_a_new_window_and_activates_the_last
+TEST_CASE("PLAN-W3-9002the first run opens each path in a new window and activates the last", "[W3-app][PLAN-W3-9002]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto First = touch(Fixture.Root() / L"첫.txt", u8"첫 본문\n"_s);
@@ -452,7 +476,10 @@ TEST_CASE("PLAN-W3-9002 the first run opens each path in a new window and activa
 	CHECK(Fixture.Messages.empty());
 }
 
-TEST_CASE("PLAN-W3-9004 a rejected file argument reclaims the window it created", "[W3-app][PLAN-W3-9004]")
+// 대응 원본: tests/ui/test_file_open_launch.py::test_rejected_file_argument_reclaims_the_window_it_created
+// 첫 갈래의 이진 파일은 창을 만들기 전에 거부되므로 회수를 보지 않는다(안내가 비어 있지 않은지만
+// 본다). 만든 창을 회수하는 것은 둘째 갈래가 본다.
+TEST_CASE("PLAN-W3-9004a rejected file argument reclaims the window it created", "[W3-app][PLAN-W3-9004]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -468,8 +495,8 @@ TEST_CASE("PLAN-W3-9004 a rejected file argument reclaims the window it created"
 	SECTION("a failure after the window was created")
 	{
 		const auto Text = touch(Fixture.Root() / L"본문.txt", u8"본문\n"_s);
-		Fixture.Execute("CREATE TRIGGER deny_binding BEFORE INSERT ON card_file_bindings "
-			"BEGIN SELECT RAISE(ABORT, 'deny'); END");
+		Fixture.Execute(u8"CREATE TRIGGER deny_binding BEFORE INSERT ON card_file_bindings "
+			u8"BEGIN SELECT RAISE(ABORT, 'deny'); END"_s);
 		CHECK_FALSE(Fixture.App().OpenPath(Text.native()));
 	}
 	Fixture.Pump();

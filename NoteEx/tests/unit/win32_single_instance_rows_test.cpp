@@ -74,6 +74,7 @@ namespace
 	}
 }
 
+// 대응 원본: tests/ui/test_app_smoke.py::test_socket_file_is_removed_only_after_verifiable_stale_age
 // 원본은 유닉스 소켓 파일의 나이로 죽은 주인을 가린다. Windows 는 주인이 죽으면 커널이 mutex 를
 // 거두므로 그 이름의 존재가 곧 판정이다 - 응답이 없어도 살아 있으면 빼앗지 않는다.
 TEST_CASE("PLAN-W3-0003 an unresponsive owner is replaced only after it is verifiably gone", "[W3-single-instance][PLAN-W3-0003]")
@@ -100,7 +101,8 @@ TEST_CASE("PLAN-W3-0003 an unresponsive owner is replaced only after it is verif
 	CHECK(Instance.MutexName() == sMutexName);
 }
 
-TEST_CASE("PLAN-W3-0004 a finished client is released with its partial buffer and handles", "[W3-single-instance][PLAN-W3-0004]")
+// 대응 원본: tests/ui/test_app_smoke.py::test_local_clients_disconnect_signals_and_delete_later[finish]
+TEST_CASE("PLAN-W3-0004a finished client is released with its partial buffer and handles", "[W3-single-instance][PLAN-W3-0004]")
 {
 	C_SINGLE_INSTANCE Primary;
 	const auto Database = database_path(L"finish");
@@ -138,7 +140,10 @@ TEST_CASE("PLAN-W3-0004 a finished client is released with its partial buffer an
 	Primary.Close();
 }
 
-TEST_CASE("PLAN-W3-9003 the single argument acquire keeps its meaning beside startup paths", "[W3-single-instance][PLAN-W3-9003]")
+// 대응 원본: tests/ui/test_file_open_launch.py::test_notify_existing_keeps_its_single_argument_signature
+// 원본은 파이썬 호출 서명(인자 하나)을 본다. C++ 에는 그 대상이 없어 경로 없는 획득이 새 창 요청만
+// 보낸다는 것을 파이프 결과로 본다 - 원본과 다른 주장이다.
+TEST_CASE("PLAN-W3-9003the single argument acquire keeps its meaning beside startup paths", "[W3-single-instance][PLAN-W3-9003]")
 {
 	const auto Database = database_path(L"signature");
 	const auto Path = Database.parent_path() / L"메모.txt";

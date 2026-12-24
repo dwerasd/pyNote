@@ -77,8 +77,18 @@ private:
     std::size_t handler_exception_count_ = 0;
 };
 
+// 사용자의 실물 키보드·마우스·휠에서 온 입력인가. 시험 창은 사용자가 쓰는 데스크톱에 뜨므로
+// 이런 입력은 버린다. 시험이 보내거나 게시한 메시지는 출처가 IMO_HARDWARE 가 아니다.
+// CEILING: 터치·펜(WM_TOUCH/WM_POINTER)·원시 입력과 제품 루프(CApplication::Run, 모달 루프)가
+// 꺼내는 메시지는 거르지 않는다. 필요해지면 스레드 WH_GETMESSAGE 훅으로 올린다.
+bool is_hardware_input(UINT message, INPUT_MESSAGE_ORIGIN_ID origin) noexcept;
+
+// PeekMessage 로 방금 꺼낸 메시지 한 개를 번역·전달한다. 실물 입력이면 버리고 false.
+// 직전에 꺼낸 메시지의 출처를 읽으므로 꺼낸 직후에 불러야 한다.
+bool dispatch_peeked_message(const MSG& message);
+
 // 스레드 큐에 이미 들어 있는 메시지만 비운다(대기하지 않는다). 반환값은 디스패치한
-// 개수. max_messages 에 도달하면 메시지 폭주로 보고 예외를 던진다 — 큐를 다 비우지
+// 개수(버린 실물 입력은 세지 않는다).max_messages 에 도달하면 메시지 폭주로 보고 예외를 던진다 — 큐를 다 비우지
 // 못한 채 "비웠다"고 반환하면 이후 단언 전부가 조용히 거짓이 된다.
 std::size_t drain_messages(std::size_t max_messages = 512);
 

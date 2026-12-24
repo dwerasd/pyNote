@@ -11,6 +11,8 @@
 #include "pynote/harness/win32_harness.h"
 #include "pynote/platform/win32_device_settings.h"
 
+#include <catch_amalgamated.hpp>
+
 #include <CommCtrl.h>
 
 #include <algorithm>
@@ -188,10 +190,21 @@ namespace pynote::harness
 
 	C_APP_FIXTURE::~C_APP_FIXTURE()
 	{
-		try { this->Stop(); }
+		// 던지지 않되, 띄운 앱을 내리다 실패했거나 창이 남았으면 그 시험의 실패로 남긴다.
+		// 띄운 적 없는 픽스처는 다른 픽스처의 창을 세지 않도록 건너뛴다.
+		try
+		{
+			if (m_App || m_bEnvironmentChanged)
+			{
+				try { this->Stop(); }
+				catch (const std::exception& _Error) { FAIL_CHECK("app fixture cleanup: " << _Error.what()); }
+				catch (...) { FAIL_CHECK("app fixture cleanup: unknown exception"); }
+			}
+			std::error_code Error;
+			std::filesystem::remove_all(m_Root, Error);
+			if (Error) { WARN("app fixture: temporary folder was not removed: " << Error.message()); }
+		}
 		catch (...) {}
-		std::error_code Error;
-		std::filesystem::remove_all(m_Root, Error);
 	}
 
 	void C_APP_FIXTURE::WithDatabase(
@@ -246,13 +259,20 @@ namespace pynote::harness
 		require_isolated(m_Locations, m_Root);
 		if (m_App) { throw std::logic_error("app fixture: application is already running"); }
 
-		wchar_t Buffer[32768] = {};
-		const DWORD nLength = ::GetEnvironmentVariableW(
-			L"LOCALAPPDATA", Buffer, static_cast<DWORD>(std::size(Buffer)));
-		m_sSavedLocalAppData.reset();
-		if (nLength != 0) { m_sSavedLocalAppData = std::wstring(Buffer, nLength); }
+		if (!m_bEnvironmentChanged)
+		{
+			wchar_t Buffer[32768] = {};
+			const DWORD nLength = ::GetEnvironmentVariableW(
+				L"LOCALAPPDATA", Buffer, static_cast<DWORD>(std::size(Buffer)));
+			m_sSavedLocalAppData.reset();
+			if (nLength != 0) { m_sSavedLocalAppData = std::wstring(Buffer, nLength); }
+		}
+		// 옮기지 못한 채 앱을 만들면 장치 설정이 사용자의 INI 를 읽는다.
+		if (::SetEnvironmentVariableW(L"LOCALAPPDATA", m_Locations.LocalAppData.c_str()) == FALSE)
+		{
+			throw std::runtime_error("app fixture isolation: LOCALAPPDATA could not be redirected");
+		}
 		m_bEnvironmentChanged = true;
-		::SetEnvironmentVariableW(L"LOCALAPPDATA", m_Locations.LocalAppData.c_str());
 
 		m_App = std::make_unique<CApplication>(this->services_());
 		platform::S_WIN32_STARTUP_OPTIONS Options;
@@ -280,18 +300,25 @@ namespace pynote::harness
 
 	void C_APP_FIXTURE::Stop()
 	{
+		// Shutdown 이나 Pump 가 던져도 LOCALAPPDATA 는 되돌린다.
+		struct S_ENVIRONMENT_RESTORE
+		{
+			C_APP_FIXTURE& Fixture;
+			~S_ENVIRONMENT_RESTORE()
+			{
+				if (!Fixture.m_bEnvironmentChanged) { return; }
+				::SetEnvironmentVariableW(L"LOCALAPPDATA",
+					Fixture.m_sSavedLocalAppData ? Fixture.m_sSavedLocalAppData->c_str() : nullptr);
+				Fixture.m_bEnvironmentChanged = false;
+			}
+		} Restore{ *this };
+
 		if (m_App)
 		{
 			m_App->Shutdown();
 			m_App.reset();
 			// 마지막 창이 닫히며 남긴 WM_QUIT 이 다음 실행으로 새지 않게 비운다.
 			Pump();
-		}
-		if (m_bEnvironmentChanged)
-		{
-			::SetEnvironmentVariableW(L"LOCALAPPDATA",
-				m_sSavedLocalAppData ? m_sSavedLocalAppData->c_str() : nullptr);
-			m_bEnvironmentChanged = false;
 		}
 		if (NativeMainWindowCount() != 0 || Dispatcher() != nullptr)
 		{

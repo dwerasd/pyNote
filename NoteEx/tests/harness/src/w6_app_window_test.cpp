@@ -80,19 +80,20 @@ namespace
 
 	void deny_draft_write(C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 	{
-		_Fixture.Execute("CREATE TRIGGER deny_draft BEFORE INSERT ON drafts WHEN NEW.document_id = '" +
-			_sDocumentId + "' BEGIN SELECT RAISE(ABORT, 'injected draft write'); END");
+		_Fixture.Execute(u8"CREATE TRIGGER deny_draft BEFORE INSERT ON drafts WHEN NEW.document_id = '"_s +
+			_sDocumentId + u8"' BEGIN SELECT RAISE(ABORT, 'injected draft write'); END"_s);
 	}
 
 	void deny_card_save(C_APP_FIXTURE& _Fixture)
 	{
-		_Fixture.Execute("CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards "
-			"BEGIN SELECT RAISE(ABORT, 'injected save'); END");
+		_Fixture.Execute(u8"CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards "
+			u8"BEGIN SELECT RAISE(ABORT, 'injected save'); END"_s);
 	}
 
 	enum class E_REMOVAL { Archive, Trash };
 
-	// 문서 목록의 보관·휴지통 명령과 같은 순서다 - 사전 점검, 저장, 발행.
+	// 문서 목록의 보관·휴지통 명령 대신 시험이 그 순서(사전 점검, 저장, 발행)를 직접 밟는다.
+	// 명령 자체가 점검 결과를 따르는지와 저장을 발행보다 먼저 하는지는 이 시험이 보지 않는다.
 	bool remove_document(C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId, E_REMOVAL _eRemoval)
 	{
 		if (!_Fixture.App().DestructivePreflight(_sDocumentId)) { return(false); }
@@ -174,21 +175,21 @@ namespace
 		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel;
 		CHECK_FALSE(remove_document(Fixture, sDocument, _eRemoval));
 		CHECK(Fixture.nLeaveAsks == 1);
-		CHECK_FALSE(Fixture.Document(sDocument).nArchivedAtUs.has_value());
-		CHECK_FALSE(Fixture.Document(sDocument).nTrashedAtUs.has_value());
 		CHECK(*Owner.DocumentId() == sDocument);
+		// 거부한 점검은 편집 중인 글을 버리지 않고 초안으로 보호해 둔다.
+		CHECK(Owner.DocumentPage().HasDirtySession());
+		CHECK(draft_is_stored(Fixture, sDocument));
 		const std::wstring sStatus = C_APP_FIXTURE::StatusText(Owner);
 		CHECK(sStatus.find(L"모든 변경 저장됨") == std::wstring::npos);
 		CHECK(sStatus.find(L"저장 실패") != std::wstring::npos);
 
 		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
 		CHECK(remove_document(Fixture, sDocument, _eRemoval));
-		const auto Changed = Fixture.Document(sDocument);
-		CHECK((_eRemoval == E_REMOVAL::Archive ? Changed.nArchivedAtUs : Changed.nTrashedAtUs).has_value());
 		CHECK(Owner.DocumentId().has_value());
 		CHECK(*Owner.DocumentId() != sDocument);
 		CHECK(*Fixture.Window(1).DocumentId() == Seeds[1].sDocumentId);
-		CHECK(Fixture.Card(Seeds[0].sCardId).sBody == u8"확정 본문"_s);
+		// 버리기를 고르면 그 문서의 초안도 남지 않는다.
+		CHECK(Fixture.Drafts(sDocument).empty());
 	}
 
 	void check_auto_save_before_broadcast(E_REMOVAL _eRemoval)
@@ -204,8 +205,8 @@ namespace
 		CHECK(Fixture.nLeaveAsks == 0);
 		CHECK(Fixture.Card(Seeds[0].sCardId).sBody.find(EDITED_UTF8) != std::string::npos);
 		CHECK(Fixture.RevisionCount(Seeds[0].sCardId) == nRevisions + 1);
-		CHECK(Fixture.Document(Seeds[0].sDocumentId).nArchivedAtUs.has_value() == (_eRemoval == E_REMOVAL::Archive));
-		CHECK(Fixture.Document(Seeds[0].sDocumentId).nTrashedAtUs.has_value() == (_eRemoval == E_REMOVAL::Trash));
+		// 저장이 끝났으므로 초안은 남지 않는다.
+		CHECK(Fixture.Drafts(Seeds[0].sDocumentId).empty());
 		CHECK(*Owner.DocumentId() != Seeds[0].sDocumentId);
 		CHECK(*Fixture.Window(1).DocumentId() == Seeds[1].sDocumentId);
 	}
@@ -230,50 +231,57 @@ namespace
 	}
 }
 
-TEST_CASE("PLAN-W6-0080 creating a window protects the live windows first", "[W6-app][PLAN-W6-0080]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_create_window_protects_live_windows_before_creation
+TEST_CASE("PLAN-W6-0080creating a window protects the live windows first", "[W6-app][PLAN-W6-0080]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 1);
 	make_dirty(Fixture, Fixture.Window(0), Seeds[0]);
 	// 초안 기록과 새 창 기록 가운데 무엇이 먼저 써졌는지 DB 가 직접 적는다.
-	Fixture.Execute("CREATE TABLE injected_order(seq INTEGER PRIMARY KEY, what TEXT NOT NULL)");
-	Fixture.Execute("CREATE TRIGGER order_draft AFTER INSERT ON drafts "
-		"BEGIN INSERT INTO injected_order(what) VALUES ('draft'); END");
-	Fixture.Execute("CREATE TRIGGER order_window AFTER INSERT ON workspace_windows "
-		"BEGIN INSERT INTO injected_order(what) VALUES ('window'); END");
+	Fixture.Execute(u8"CREATE TABLE injected_order(seq INTEGER PRIMARY KEY, what TEXT NOT NULL)"_s);
+	Fixture.Execute(u8"CREATE TRIGGER order_draft AFTER INSERT ON drafts "
+		u8"BEGIN INSERT INTO injected_order(what) VALUES ('draft'); END"_s);
+	Fixture.Execute(u8"CREATE TRIGGER order_window AFTER INSERT ON workspace_windows "
+		u8"BEGIN INSERT INTO injected_order(what) VALUES ('window'); END"_s);
 
 	REQUIRE(Fixture.App().CreateMainWindow());
 
 	CHECK(Fixture.WindowCount() == 2);
 	CHECK(draft_is_stored(Fixture, Seeds[0].sDocumentId));
 	// 첫 기록이 초안이 아니거나 창 기록이 없으면 CHECK 제약이 실패한다.
-	CHECK_NOTHROW(Fixture.Execute("CREATE TABLE injected_verdict(first TEXT CHECK (first = 'draft'), "
-		"windows INTEGER CHECK (windows >= 1))"));
-	CHECK_NOTHROW(Fixture.Execute("INSERT INTO injected_verdict SELECT "
-		"(SELECT what FROM injected_order ORDER BY seq LIMIT 1), "
-		"(SELECT count(*) FROM injected_order WHERE what = 'window')"));
+	CHECK_NOTHROW(Fixture.Execute(u8"CREATE TABLE injected_verdict(first TEXT CHECK (first = 'draft'), "
+		u8"windows INTEGER CHECK (windows >= 1))"_s));
+	CHECK_NOTHROW(Fixture.Execute(u8"INSERT INTO injected_verdict SELECT "
+		u8"(SELECT what FROM injected_order ORDER BY seq LIMIT 1), "
+		u8"(SELECT count(*) FROM injected_order WHERE what = 'window')"_s));
 	CHECK(Fixture.nLeaveAsks == 0);
 }
 
-TEST_CASE("PLAN-W6-0081 opening an owned document protects every live window before activation", "[W6-app][PLAN-W6-0081]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_document]
+TEST_CASE("PLAN-W6-0081opening an owned document protects every live window before activation", "[W6-app][PLAN-W6-0081]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenDocument(_Fixture.Window(1).Token(), _sDocumentId)); });
 }
 
-TEST_CASE("PLAN-W6-0082 opening an owned document in a new window protects every live window before activation", "[W6-app][PLAN-W6-0082]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_document_in_new_window]
+TEST_CASE("PLAN-W6-0082opening an owned document in a new window protects every live window before activation", "[W6-app][PLAN-W6-0082]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenDocumentInNewWindow(_sDocumentId)); });
 }
 
-TEST_CASE("PLAN-W6-0083 opening a search result protects every live window before activation", "[W6-app][PLAN-W6-0083]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_search_result]
+TEST_CASE("PLAN-W6-0083opening a search result protects every live window before activation", "[W6-app][PLAN-W6-0083]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenSearchResult(_Fixture.Window(0).Token(), _sDocumentId, std::nullopt)); });
 }
 
-TEST_CASE("PLAN-W6-0084 a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_create_window_continues_when_quiet_protection_raises
+// 원본은 보호가 예외를 던진다. 여기는 초안 쓰기를 실패시켜 보호가 거짓을 돌려주게 한다 - 보호 중
+// 예외를 낼 대역 자리가 없어 protect_windows_quietly 의 catch 갈래는 들어가지 않는다.
+TEST_CASE("PLAN-W6-0084a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -293,7 +301,9 @@ TEST_CASE("PLAN-W6-0084 a failed quiet protection never blocks a new window", "[
 	CHECK(Fixture.Messages.empty());
 }
 
-TEST_CASE("PLAN-W6-0085 a failed quiet protection never blocks activating the owner window", "[W6-app][PLAN-W6-0085]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_continues_when_page_protection_raises
+// PLAN-W6-0084 와 같이 예외가 아니라 실패한 쓰기로 본다.
+TEST_CASE("PLAN-W6-0085a failed quiet protection never blocks activating the owner window", "[W6-app][PLAN-W6-0085]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -311,7 +321,8 @@ TEST_CASE("PLAN-W6-0085 a failed quiet protection never blocks activating the ow
 	CHECK(Fixture.Messages.empty());
 }
 
-// PLAN-W6-0086 의 앱 쪽 절반이다. 대화상자가 열린 채 남는지는 문서 목록 대화상자가 있어야 본다.
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_stays_open_when_leave_gate_refuses_document_switch
+// PLAN-W6-0086 의 앱 쪽 절반이다.대화상자가 열린 채 남는지는 문서 목록 대화상자가 있어야 본다.
 TEST_CASE("a refused leave gate keeps the current document in the window", "[W6-app]")
 {
 	C_APP_FIXTURE Fixture;
@@ -331,27 +342,39 @@ TEST_CASE("a refused leave gate keeps the current document in the window", "[W6-
 	CHECK(*Window.DocumentId() == sOther);
 }
 
-TEST_CASE("PLAN-W6-0087 archiving a document open elsewhere honors its dirty preflight", "[W6-app][PLAN-W6-0087]")
+// 아래 앱 쪽 절반 행들은 문서 목록의 보관·휴지통 명령을 remove_document 가 대신한다. 시험이 보는
+// 것은 앱 객체의 사전 점검(저장·질문·거부)과 발행이 일으키는 창 갱신이다.
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_honors_dirty_preflight_and_broadcasts[archive]
+// 점검 거부 뒤 보관 표시를 쓰지 않는 것은 시험의 remove_document 다.
+TEST_CASE("PLAN-W6-0087 archiving a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0087]")
 {
 	check_dirty_preflight(E_REMOVAL::Archive);
 }
 
-TEST_CASE("PLAN-W6-0088 trashing a document open elsewhere honors its dirty preflight", "[W6-app][PLAN-W6-0088]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_honors_dirty_preflight_and_broadcasts[trash]
+// 점검 거부 뒤 휴지통 표시를 쓰지 않는 것은 시험의 remove_document 다.
+TEST_CASE("PLAN-W6-0088 trashing a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0088]")
 {
 	check_dirty_preflight(E_REMOVAL::Trash);
 }
 
-TEST_CASE("PLAN-W6-0089 archiving a document open elsewhere saves the owner before the broadcast", "[W6-app][PLAN-W6-0089]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_auto_saves_owner_before_broadcast[archive]
+// 저장 뒤 보관 표시를 쓰고 발행하는 순서는 시험의 remove_document 가 정한다.
+TEST_CASE("PLAN-W6-0089 archiving a document open elsewhere saves the owner before the broadcast (app half)", "[W6-app][PLAN-W6-0089]")
 {
 	check_auto_save_before_broadcast(E_REMOVAL::Archive);
 }
 
-TEST_CASE("PLAN-W6-0090 trashing a document open elsewhere saves the owner before the broadcast", "[W6-app][PLAN-W6-0090]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_auto_saves_owner_before_broadcast[trash]
+// 저장 뒤 휴지통 표시를 쓰고 발행하는 순서는 시험의 remove_document 가 정한다.
+TEST_CASE("PLAN-W6-0090 trashing a document open elsewhere saves the owner before the broadcast (app half)", "[W6-app][PLAN-W6-0090]")
 {
 	check_auto_save_before_broadcast(E_REMOVAL::Trash);
 }
 
-TEST_CASE("PLAN-W6-0091 trashing a document refills its owner with the most recent unowned document", "[W6-app][PLAN-W6-0091]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_trash_refills_owner_with_most_recent_document
+// 휴지통 표시와 발행은 시험의 remove_document 가 한다.
+TEST_CASE("PLAN-W6-0091 trashing a document refills its owner with the most recent unowned document (app half)", "[W6-app][PLAN-W6-0091]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sTarget = Fixture.CreateDocument(u8"휴지통 대상"_s, 30);
@@ -377,17 +400,23 @@ TEST_CASE("PLAN-W6-0091 trashing a document refills its owner with the most rece
 	CHECK(*Fixture.Window(1).DocumentId() == sRequester);
 }
 
-TEST_CASE("PLAN-W6-0092 archiving saves the latest document UI state of the owner", "[W6-app][PLAN-W6-0092]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_broadcast_removal_saves_latest_document_ui_state[archive]
+// 보관 표시와 발행은 시험의 remove_document 가 한다.
+TEST_CASE("PLAN-W6-0092 archiving saves the latest document UI state of the owner (app half)", "[W6-app][PLAN-W6-0092]")
 {
 	check_removal_saves_ui_state(E_REMOVAL::Archive);
 }
 
-TEST_CASE("PLAN-W6-0093 trashing saves the latest document UI state of the owner", "[W6-app][PLAN-W6-0093]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_broadcast_removal_saves_latest_document_ui_state[trash]
+// 휴지통 표시와 발행은 시험의 remove_document 가 한다.
+TEST_CASE("PLAN-W6-0093 trashing saves the latest document UI state of the owner (app half)", "[W6-app][PLAN-W6-0093]")
 {
 	check_removal_saves_ui_state(E_REMOVAL::Trash);
 }
 
-TEST_CASE("PLAN-W6-0094 purging a document open elsewhere honors its dirty preflight", "[W6-app][PLAN-W6-0094]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_purge_honors_dirty_preflight_and_broadcasts
+// 영구 삭제 명령은 시험이 대신한다 - 점검이 거부하면 지우지 않고, 승인하면 지우고 발행한다.
+TEST_CASE("PLAN-W6-0094 purging a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0094]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -398,8 +427,9 @@ TEST_CASE("PLAN-W6-0094 purging a document open elsewhere honors its dirty prefl
 
 	CHECK_FALSE(Fixture.App().DestructivePreflight(Seeds[0].sDocumentId));
 	CHECK(Fixture.nLeaveAsks == 1);
-	CHECK(document_exists(Fixture, Seeds[0].sDocumentId));
 	CHECK(*Owner.DocumentId() == Seeds[0].sDocumentId);
+	CHECK(Owner.DocumentPage().HasDirtySession());
+	CHECK(draft_is_stored(Fixture, Seeds[0].sDocumentId));
 
 	Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
 	REQUIRE(Fixture.App().DestructivePreflight(Seeds[0].sDocumentId));
@@ -410,7 +440,9 @@ TEST_CASE("PLAN-W6-0094 purging a document open elsewhere honors its dirty prefl
 	CHECK(*Fixture.Window(1).DocumentId() == Seeds[1].sDocumentId);
 }
 
-TEST_CASE("PLAN-W6-0095 purging a document open elsewhere saves the owner before the physical delete", "[W6-app][PLAN-W6-0095]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_other_window_purge_auto_saves_owner_before_physical_delete
+// 점검 다음에 지우는 순서와 영구 삭제·발행은 시험이 직접 한다.
+TEST_CASE("PLAN-W6-0095 purging a document open elsewhere saves the owner before the physical delete (app half)", "[W6-app][PLAN-W6-0095]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -432,7 +464,8 @@ TEST_CASE("PLAN-W6-0095 purging a document open elsewhere saves the owner before
 	CHECK(Fixture.Messages.empty());
 }
 
-TEST_CASE("PLAN-W7-0050 the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_new_document_action_opens_created_document_in_new_window
+TEST_CASE("PLAN-W7-0050the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 1);
@@ -449,7 +482,8 @@ TEST_CASE("PLAN-W7-0050 the new document command opens the created document in a
 	CHECK(After.contains(sCreated));
 }
 
-// PLAN-W7-0051 의 앱 쪽 절반이다. 대화상자가 열린 채 남는지는 문서 목록 대화상자가 있어야 본다.
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_new_window_open_rejects_archived_document_without_window
+// PLAN-W7-0051 의 앱 쪽 절반이다.대화상자가 열린 채 남는지는 문서 목록 대화상자가 있어야 본다.
 TEST_CASE("an archived or trashed document never opens a new window", "[W7-app]")
 {
 	C_APP_FIXTURE Fixture;
@@ -469,7 +503,9 @@ TEST_CASE("an archived or trashed document never opens a new window", "[W7-app]"
 	CHECK(*Fixture.Window(0).DocumentId() == Seeds[0].sDocumentId);
 }
 
-TEST_CASE("PLAN-W7-0052 a search result opens its card in the window that owns the document", "[W7-app][PLAN-W7-0052]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_search_result_opens_card_in_document_owner_window
+// 앱 쪽 절반이다. 검색어 입력과 결과 활성화 대신 시험이 문서·카드 id 를 OpenSearchResult 에 직접 넘긴다.
+TEST_CASE("PLAN-W7-0052 a search result opens its card in the window that owns the document (app half)", "[W7-app][PLAN-W7-0052]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -493,7 +529,8 @@ TEST_CASE("PLAN-W7-0052 a search result opens its card in the window that owns t
 	CHECK(Fixture.Fronted.back() == Owner.m_hWnd);
 }
 
-TEST_CASE("PLAN-W7-0075 a general refresh clears the selection and does not follow the created card", "[W7-app][PLAN-W7-0075]")
+// 대응 원본: tests/ui/test_multiwindow.py::test_general_active_document_refresh_resets_selection_without_tracking_created_card
+TEST_CASE("PLAN-W7-0075a general refresh clears the selection and does not follow the created card", "[W7-app][PLAN-W7-0075]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"일반 refresh"_s, 1);
