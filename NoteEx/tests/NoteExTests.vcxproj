@@ -88,6 +88,7 @@
 	<ClInclude Include="..\NoteEx\CCardList.h" />
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
+	<ClInclude Include="..\NoteEx\CHistoryView.h" />
 	<ClInclude Include="..\NoteEx\CImportDialog.h" />
 	<ClInclude Include="..\NoteEx\CTextEditor.h" />
   </ItemGroup>
@@ -182,6 +183,8 @@
 	<ClCompile Include="harness\src\w4_card_meta_test.cpp" />
 	<ClCompile Include="harness\src\w3_settings_bus_status_test.cpp" />
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp" />
+	<ClCompile Include="..\NoteEx\CHistoryView.cpp" />
+	<ClCompile Include="harness\src\w7_history_view_test.cpp" />
 	<ClCompile Include="harness\src\w5_editor_surface_test.cpp" />
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">
       <!-- 상류 원본이라 경고를 손대지 않는다. -->

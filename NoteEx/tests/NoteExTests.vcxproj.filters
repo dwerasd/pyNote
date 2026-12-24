@@ -82,6 +82,9 @@
 	<ClInclude Include="..\NoteEx\CSearchDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CHistoryView.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
 	<ClInclude Include="..\NoteEx\CImportDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
@@ -346,6 +349,12 @@
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CHistoryView.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w7_history_view_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\w5_editor_surface_test.cpp">
