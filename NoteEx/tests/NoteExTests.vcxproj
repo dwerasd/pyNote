@@ -88,6 +88,8 @@
 	<ClInclude Include="..\NoteEx\CCardList.h" />
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
+    <ClInclude Include="..\NoteEx\CDocumentNavigator.h" />
+    <ClInclude Include="..\NoteEx\CDocumentListDialog.h" />
 	<ClInclude Include="..\NoteEx\CSettingsDialog.h" />
 	<ClInclude Include="..\NoteEx\CApplication.h" />
 	<ClInclude Include="..\NoteEx\CMain.h" />
@@ -188,6 +190,10 @@
 	<ClCompile Include="harness\src\w4_card_meta_test.cpp" />
 	<ClCompile Include="harness\src\w3_settings_bus_status_test.cpp" />
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp" />
+    <ClCompile Include="unit\document_navigator_service_test.cpp" />
+    <ClCompile Include="..\NoteEx\CDocumentNavigator.cpp" />
+    <ClCompile Include="..\NoteEx\CDocumentListDialog.cpp" />
+    <ClCompile Include="harness\src\w7_document_navigator_test.cpp" />
 	<ClCompile Include="..\NoteEx\CSettingsDialog.cpp" />
 	<ClCompile Include="unit\par2_settings_core_test.cpp" />
 	<ClCompile Include="harness\src\par2_settings_dialog_test.cpp" />
