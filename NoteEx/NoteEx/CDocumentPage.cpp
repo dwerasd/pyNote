@@ -13,6 +13,7 @@
 #include "Resource.h"
 #include "CHistoryView.h"
 #include "CThreadModalGuard.h"
+#include "CMessageBoxLabels.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/core/application/file_binding_service.h"
@@ -168,19 +169,10 @@ namespace
 		return(utf8(std::move(_sPath)));
 	}
 
-	// 원본 _ask_drag_delete_choice 의 세 단추 라벨이다. comctl32 v6 TaskDialog 를 쓸 수 없어
-	// MessageBox 가 활성화될 때 단추 글자만 바꾼다.
-	LRESULT CALLBACK label_drag_delete_box(int _nCode, WPARAM _wParam, LPARAM _lParam)
-	{
-		const HWND hBox = reinterpret_cast<HWND>(_wParam);
-		if (_nCode == HCBT_ACTIVATE && ::GetDlgItem(hBox, IDYES))
-		{
-			::SetDlgItemTextW(hBox, IDYES, L"저장 후 삭제");
-			::SetDlgItemTextW(hBox, IDNO, L"그대로 삭제");
-			::SetDlgItemTextW(hBox, IDCANCEL, L"취소");
-		}
-		return(::CallNextHookEx(nullptr, _nCode, _wParam, _lParam));
-	}
+	// 편집면 아래 줄의 크기(96 DPI)다. 높이는 찾기 막대와 같다.
+	constexpr int FOOTER_HEIGHT_DIP = 26;
+	constexpr int FOOTER_SPACING_DIP = 6;
+	constexpr int FOOTER_GAP_DIP = 2;
 }
 
 struct C_DOCUMENT_PAGE::S_STATE
@@ -251,6 +243,75 @@ struct C_DOCUMENT_PAGE::S_STATE
 	bool bSynchronizing{ false };
 	bool bCleaned{ false };
 	bool bCardSaveFailed{ false };
+	// 원본 CardEditorWorkspace 의 status_label·cancel_button·save_button 이다.
+	HWND hStatusLabel{};
+	HWND hCancelButton{};
+	HWND hSaveButton{};
+	struct S_DRAFT_NOTICE
+	{
+		std::string sDraftId;
+		std::wstring sText;
+		bool bFailed{ false };
+		bool operator==(const S_DRAFT_NOTICE&) const = default;
+	};
+	std::optional<S_DRAFT_NOTICE> DraftNotice{};
+	// 마지막 저장이 확정한 시각(초안 id, 카드 updated_at). 더티가 되면 버린다.
+	std::optional<std::pair<std::string, std::int64_t>> SavedAt{};
+	// 그 저장이 함께 쓴 결속 파일의 이름이다. 없으면 비어 있다.
+	std::wstring sSavedFile;
+	// 상태 자리에 마지막으로 조립한 문안이다. 같으면 다시 쓰지 않아 안내가 남는다.
+	std::wstring sShownStatus;
+
+	// 원본 status_changed·session_changed 두 신호의 몫이다. _bForce 는 문안이 같아도 다시 쓴다.
+	void refresh_footer_(bool _bForce = false)
+	{
+		if (!hStatusLabel) { return; }
+		const bool bConnected = sDraftId && sCurrentCardId;
+		if ((::IsWindowEnabled(hSaveButton) != FALSE) != bConnected)
+		{
+			// 포커스를 쥔 단추를 끄면 키 입력이 갈 곳이 없다 - 원본은 다음 컨트롤로 넘긴다.
+			const HWND hFocus = ::GetFocus();
+			if (!bConnected && (hFocus == hSaveButton || hFocus == hCancelButton)) { ::SetFocus(hEditor); }
+			::EnableWindow(hCancelButton, bConnected);
+			::EnableWindow(hSaveButton, bConnected);
+		}
+		// 결속 파일의 안내·쓰기 결과는 다음 편집이 걷을 때까지 저장 상태 자리에 남는다.
+		std::wstring sText = sFileStatus.empty() ? std::wstring(L"새 카드를 입력하세요.") : sFileStatus;
+		if (bConnected)
+		{
+			const auto Session = pDraftCoordinator->Session(*sDraftId);
+			const bool bDirty = Session && Session->bDirty;
+			// 초안 통지의 우선순위는 창 상태 바(save_state_text_)와 같다.
+			if (DraftNotice && DraftNotice->sDraftId == *sDraftId &&
+				(DraftNotice->bFailed || (bDirty && !bCardSaveFailed)))
+			{
+				sText = DraftNotice->sText;
+			}
+			else if (!sFileStatus.empty()) { sText = sFileStatus; }
+			else if (bCardSaveFailed || bDirty)
+			{
+				sText = pynote::shell::ComposeSaveStateText(true, bDirty, bCardSaveFailed);
+			}
+			else
+			{
+				sText = L"저장됨";
+				if (SavedAt && SavedAt->first == *sDraftId)
+				{
+					sText += L" " + pynote::shell::FormatClockTime(SavedAt->second);
+					if (!sSavedFile.empty()) { sText += L" · 파일 " + sSavedFile; }
+				}
+			}
+		}
+		if (!_bForce && sText == sShownStatus) { return; }
+		sShownStatus = sText;
+		::SetWindowTextW(hStatusLabel, sText.c_str());
+	}
+
+	// 원본 can_leave_editor 의 조합 거부 문안이다.
+	void report_composing_leave_()
+	{
+		pOwner->ShowNotice(L"저장 실패 — 한글 IME 조합을 확정한 뒤 다시 시도");
+	}
 
 	// 카드 생성·저장 완료 지점에서만 부른다. 통지 대상(창)이 다시 이 페이지를
 	// 건드릴 수 있으므로 호출부의 상태 갱신이 끝난 자리에서 부른다.
@@ -282,6 +343,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 커서는 끝이다. 본문보다 큰 위치는 컨트롤이 끝으로 자른다.
 		Editor.LoadText(Text, Text.size());
 		bSynchronizing = false;
+		// 연결이 바뀌는 자리는 모두 여기를 지난다(본문을 두는 첫 입력 연결은 open_card 가 맡는다).
+		this->refresh_footer_(true);
 	}
 
 	app::E_CARD_SORT_MODE service_sort() const noexcept
@@ -450,6 +513,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// (_bReplaceEditor=false)은 첫 입력이 만든 카드를 잇는 자리라 지난다.
 		if (_bReplaceEditor && this->composing_() && !(sDraftId && sCurrentCardId == _sCardId))
 		{
+			this->report_composing_leave_();
 			::SetFocus(hEditor);
 			return(false);
 		}
@@ -504,6 +568,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 			// 열지 않도록 다음 틱에 본다.
 			CardList.PostDeferred([this, sCardId = Card.sId]() { this->check_external_change_(sCardId); });
 		}
+		this->refresh_footer_(true);
 		return(true);
 	}
 
@@ -569,8 +634,9 @@ struct C_DOCUMENT_PAGE::S_STATE
 	}
 
 	// ---- 파일 결속(원본 document_page.py·card_editor.py 의 결속 부분) ----
-	void file_state_changed_() const
+	void file_state_changed_()
 	{
+		this->refresh_footer_();
 		if (FileStateChanged) { FileStateChanged(); }
 	}
 
@@ -636,7 +702,6 @@ struct C_DOCUMENT_PAGE::S_STATE
 				return;
 			}
 		}
-		// 원본의 "저장됨 … · 파일 이름" 은 편집기 바닥 라벨 몫이고 상태 바에는 나오지 않는다.
 		if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::Failed)
 		{
 			this->show_file_status_(L"카드 저장됨 · 파일 쓰기 실패 — 다시 시도: " + error_text(Result.sError));
@@ -644,6 +709,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 		else if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::ExternalChange)
 		{
 			this->show_file_status_(L"카드 저장됨 · 파일이 외부에서 변경되어 되쓰지 않았습니다");
+		}
+		else
+		{
+			sSavedFile = sName;
+			this->refresh_footer_();
 		}
 	}
 
@@ -810,6 +880,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 			Projection->SetCardDirty(*sCurrentCardId, bDirty);
 			if (bWasDirty != bDirty) { CardList.NotifyCardDirtyChanged(*sCurrentCardId); }
 		}
+		if (Updated.Session && Updated.Session->bDirty) { SavedAt.reset(); }
+		this->refresh_footer_();
 	}
 
 	// ---- 닫기 조작·조합 중 이탈 거부(W5 S4·S2) ----
@@ -938,6 +1010,27 @@ struct C_DOCUMENT_PAGE::S_STATE
 		}
 	}
 
+	// 편집 pane 의 저장·취소 단추를 창의 메뉴 명령(IDM_SAVE_CARD·IDM_BACK)과 같은 경로로 보낸다.
+	// 서브클래스 id 는 4 이고 Cleanup() 이 걷는다.
+	static LRESULT CALLBACK EditorHostSubclass(
+		HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
+		UINT_PTR, DWORD_PTR _nReference)
+	{
+		auto* pState = reinterpret_cast<S_STATE*>(_nReference);
+		if (pState && _uMessage == WM_COMMAND && _lParam && HIWORD(_wParam) == BN_CLICKED)
+		{
+			const HWND hFrom = reinterpret_cast<HWND>(_lParam);
+			const UINT nCommand = hFrom == pState->hSaveButton ? IDM_SAVE_CARD :
+				hFrom == pState->hCancelButton ? IDM_BACK : 0;
+			if (nCommand != 0)
+			{
+				::SendMessageW(::GetAncestor(_hWnd, GA_ROOT), WM_COMMAND, MAKEWPARAM(nCommand, 0), 0);
+				return(0);
+			}
+		}
+		return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam));
+	}
+
 	// hListHost 는 CMain 이 만들고 여러 문서를 거쳐 재사용하는 장수 pane 이다 - 페이지가
 	// 만들지도 부수지도 않으므로 WM_NCDESTROY 자동 해제를 쓸 수 없다. 제거는 Cleanup() 이
 	// 명시로 한다(spec §3.1.5, ratified departure). 서브클래스 id 는 2 다. 자식 컨트롤의
@@ -1007,6 +1100,9 @@ bool C_DOCUMENT_PAGE::Init(
 	State.bCleaned = false;
 	State.bSynchronizing = false;
 	State.bCardSaveFailed = false;
+	State.DraftNotice.reset();
+	State.SavedAt.reset();
+	State.sShownStatus.clear();
 	State.sDraftId.reset();
 	State.sCurrentCardId.reset();
 	State.Pending.reset();
@@ -1139,12 +1235,27 @@ bool C_DOCUMENT_PAGE::Init(
 		{ State.synchronize_editor(_Change); });
 	State.Editor.SetFilesDroppedHandler([&State](const std::vector<std::wstring>& _Paths)
 		{ State.import_dropped_files(_Paths); });
+	// 편집면 아래 줄. 저장·취소는 연결 카드가 생길 때까지 꺼 둔다(원본 _set_editor_enabled(False)).
+	const auto create_footer = [&](const wchar_t* _pClass, const wchar_t* _pText, DWORD _nStyle, UINT _nId)
+		{
+			return(::CreateWindowExW(0, _pClass, _pText, WS_CHILD | WS_VISIBLE | _nStyle, 0, 0, 1, 1,
+				_hEditorHost, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(_nId)), _hInstance, nullptr));
+		};
+	State.hStatusLabel = create_footer(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS,
+		IDC_DOCUMENT_STATUS);
+	State.hCancelButton = create_footer(L"BUTTON", L"취소", WS_TABSTOP | WS_DISABLED | BS_PUSHBUTTON,
+		IDC_DOCUMENT_CANCEL);
+	State.hSaveButton = create_footer(L"BUTTON", L"저장 Ctrl+S", WS_TABSTOP | WS_DISABLED | BS_PUSHBUTTON,
+		IDC_DOCUMENT_SAVE);
 	// 카드 목록 소유 tooltips 창 - 스트립 3개는 서브클래스 자동 표시, 카드 목록은 트래킹
 	// 형이다(spec §3.2.7~8, decision H-4: 진짜 shower/hider 를 이 Init 이 직접 건다).
 	State.hTooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr,
 		TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, _hListHost, nullptr, _hInstance, nullptr);
 	if (!State.hSortCombo || !State.hSourceFilter || !State.hTrashButton ||
 		!bHistory || !State.hFind || !State.hReplace || !State.hEditor ||
+		!State.hStatusLabel || !State.hCancelButton || !State.hSaveButton ||
+		!::SetWindowSubclass(State.hEditorHost, &S_STATE::EditorHostSubclass, 4,
+			reinterpret_cast<DWORD_PTR>(&State)) ||
 		// hListHost 는 CMain 이 만든 장수 pane 이다 - 이 컨트롤들의 WM_COMMAND 를 가로챌
 		// 서브클래스는 페이지가 직접 건다(spec §3.1.5). 재-Init 에서 다시 걸어도 무해하다
 		// (SetWindowSubclass 가 참조 데이터를 그 자리에서 갱신한다).
@@ -1209,6 +1320,10 @@ bool C_DOCUMENT_PAGE::Init(
 			L"카드를 최근 활동, 현재 문서 순서 또는 최초 기록 순서로 정렬");
 		add_subclass_tool(State.hSourceFilter, L"선택한 입력 출처의 카드만 표시");
 		add_subclass_tool(State.hTrashButton, L"삭제한 카드를 확인하고 복구하거나 완전 삭제");
+		// CEILING: 꺼진 창은 마우스 통지를 받지 않아 원본과 달리 연결 카드가 없으면 뜨지 않는다.
+		add_subclass_tool(State.hCancelButton,
+			L"편집기를 닫으며 변경을 자동 저장한다. 저장 실패 시에만 저장/버리기/계속 편집을 묻는다");
+		add_subclass_tool(State.hSaveButton, L"초안을 카드에 확정하고 새 리비전을 만든다");
 		// 카드 목록 자신의 툴팁은 트래킹 형이다 - hover 콜백이 위치·본문을 직접 민다.
 		TTTOOLINFOW Tracked{};
 		Tracked.cbSize = TTTOOLINFOW_V1_SIZE;
@@ -1304,6 +1419,7 @@ bool C_DOCUMENT_PAGE::Init(
 			}
 		}
 	}
+	State.refresh_footer_(true);
 	this->Layout();
 	::SetFocus(State.hEditor);
 	return(true);
@@ -1415,7 +1531,11 @@ bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 bool C_DOCUMENT_PAGE::Protect()
 {
 	// 원본 protect_now·_protect_empty_surface: 조합 중에는 쓰지 않으며 보호 성공이 아니다.
-	if (m_pState->composing_()) { return(false); }
+	if (m_pState->composing_())
+	{
+		m_pState->report_composing_leave_();
+		return(false);
+	}
 	return(m_pState->protect_draft_());
 }
 
@@ -1423,7 +1543,11 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 {
 	// 원본 can_leave_editor: 조합 중이면 더티 여부와 무관하게 대화상자 없이 거부한다. 연결 전 빈
 	// 편집면의 조합도 같다(_protect_empty_surface).
-	if (m_pState->composing_()) { return(app::E_LEAVE_RESULT::Denied); }
+	if (m_pState->composing_())
+	{
+		m_pState->report_composing_leave_();
+		return(app::E_LEAVE_RESULT::Denied);
+	}
 	const std::optional<std::string> sDraftId = m_pState->sDraftId;
 	if (sDraftId)
 	{
@@ -1552,10 +1676,15 @@ bool C_DOCUMENT_PAGE::Cleanup()
 	{
 		::RemoveWindowSubclass(m_pState->hListHost, &S_STATE::ListHostSubclass, 2);
 	}
+	if (::IsWindow(m_pState->hEditorHost))
+	{
+		::RemoveWindowSubclass(m_pState->hEditorHost, &S_STATE::EditorHostSubclass, 4);
+	}
 	if (m_pState->CardList.IsWindow()) { m_pState->CardList.DestroyWindow(); }
 	m_pState->History.Destroy();
 	HWND* Windows[] = { &m_pState->hSortCombo, &m_pState->hSourceFilter,
 		&m_pState->hTrashButton, &m_pState->hTooltip,
+		&m_pState->hStatusLabel, &m_pState->hCancelButton, &m_pState->hSaveButton,
 		&m_pState->hFind, &m_pState->hReplace, &m_pState->hEditor };
 	for (HWND* pWindow : Windows)
 	{
@@ -1660,15 +1789,45 @@ void C_DOCUMENT_PAGE::Layout()
 		::SetWindowPos(hHistory, HWND_TOP, Area.left, Area.top,
 			Area.right - Area.left, Area.bottom - Area.top, SWP_NOACTIVATE);
 	}
+	const int nDpi = static_cast<int>(::GetDpiForWindow(m_pState->hEditorHost));
+	const auto scaled = [nDpi](int _nDip) { return(::MulDiv(_nDip, nDpi, USER_DEFAULT_SCREEN_DPI)); };
 	int nTop = 0;
 	if (m_pState->FindBar.IsShown())
 	{
 		const int nBar = m_pState->FindBar.PreferredHeight();
 		::MoveWindow(m_pState->FindBar.m_hWnd, 0, 0, EditorClient.right, nBar, TRUE);
-		nTop = nBar + ::MulDiv(2, static_cast<int>(::GetDpiForWindow(m_pState->hEditorHost)), USER_DEFAULT_SCREEN_DPI);
+		nTop = nBar + scaled(2);
 	}
+	// 아래 줄: 상태는 왼쪽, 취소·저장은 오른쪽 끝이다. 단추 폭은 글자에 맞춘다(찾기 막대와 같은 여백).
+	const int nFooter = scaled(FOOTER_HEIGHT_DIP);
+	const int nFooterTop = (std::max)(0, static_cast<int>(EditorClient.bottom) - nFooter);
+	const HFONT hFont = m_pState->FindBar.Font();
+	const HDC hDc = ::GetDC(m_pState->hEditorHost);
+	const HGDIOBJ hOld = ::SelectObject(hDc, hFont ? hFont : ::GetStockObject(DEFAULT_GUI_FONT));
+	const auto button_width = [hDc, &scaled](HWND _hButton)
+	{
+		wchar_t Text[32]{};
+		const int nLength = ::GetWindowTextW(_hButton, Text, ARRAYSIZE(Text));
+		SIZE Size{};
+		::GetTextExtentPoint32W(hDc, Text, nLength, &Size);
+		return(static_cast<int>(Size.cx) + scaled(16));
+	};
+	const int nSave = button_width(m_pState->hSaveButton);
+	const int nCancel = button_width(m_pState->hCancelButton);
+	::SelectObject(hDc, hOld);
+	::ReleaseDC(m_pState->hEditorHost, hDc);
+	const int nSaveLeft = static_cast<int>(EditorClient.right) - nSave;
+	const int nCancelLeft = nSaveLeft - scaled(FOOTER_SPACING_DIP) - nCancel;
+	for (const HWND hControl : { m_pState->hStatusLabel, m_pState->hCancelButton, m_pState->hSaveButton })
+	{
+		if (hFont) { ::SendMessageW(hControl, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE); }
+	}
+	::MoveWindow(m_pState->hStatusLabel, 0, nFooterTop,
+		(std::max)(0, nCancelLeft - scaled(FOOTER_SPACING_DIP)), nFooter, TRUE);
+	::MoveWindow(m_pState->hCancelButton, nCancelLeft, nFooterTop, nCancel, nFooter, TRUE);
+	::MoveWindow(m_pState->hSaveButton, nSaveLeft, nFooterTop, nSave, nFooter, TRUE);
 	::MoveWindow(m_pState->hEditor, 0, nTop, EditorClient.right,
-		(std::max)(1L, EditorClient.bottom - nTop), TRUE);
+		(std::max)(1, nFooterTop - scaled(FOOTER_GAP_DIP) - nTop), TRUE);
 }
 
 void C_DOCUMENT_PAGE::SetMultiSelectionEnabled(bool _bEnabled)
@@ -1843,19 +2002,17 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 		if (State.DragDelete) { eChoice = State.DragDelete(State.hEditor); }
 		else
 		{
-			// 원본과 같은 세 라벨이며 기본 단추는 취소다(라벨은 label_drag_delete_box 가 건다).
+			// 원본 _ask_drag_delete_choice 와 같은 세 라벨이며 기본 단추는 취소다.
 			int nChoice = IDCANCEL;
 			{
 				// 원본 상자는 ApplicationModal 이다 - 질문 중에는 다른 창도 막는다.
 				const C_THREAD_MODAL_GUARD Guard(State.hEditor);
-				const HHOOK hHook = ::SetWindowsHookExW(WH_CBT, &label_drag_delete_box, nullptr,
-					::GetCurrentThreadId());
+				const C_MESSAGE_BOX_LABELS Labels(L"저장 후 삭제", L"그대로 삭제", L"취소");
 				nChoice = ::MessageBoxW(State.hEditor,
 					L"저장하지 않은 변경이 있습니다.\n"
 					L"변경 내용을 저장한 뒤 삭제하거나 그대로 삭제할 수 있습니다.",
 					L"편집 중인 카드 삭제",
 					MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
-				if (hHook) { ::UnhookWindowsHookEx(hHook); }
 			}
 			eChoice = nChoice == IDYES ? E_DRAG_DELETE_CHOICE::Save :
 				nChoice == IDNO ? E_DRAG_DELETE_CHOICE::Discard : E_DRAG_DELETE_CHOICE::Cancel;
@@ -1973,11 +2130,14 @@ bool C_DOCUMENT_PAGE::Save(bool _bInteractive)
 		if (Result.Conflict) { m_pState->History.ShowSaveConflict(*Result.Conflict); }
 		// 원본은 카드 저장 실패만 latch 한다(card_editor.py:137~139).
 		m_pState->bCardSaveFailed = true;
+		m_pState->refresh_footer_(true);
 		return(false);
 	}
 	m_pState->bCardSaveFailed = false;
 	if (Result.Card)
 	{
+		m_pState->SavedAt = std::make_pair(*m_pState->sDraftId, Result.Card->nUpdatedAtUs);
+		m_pState->sSavedFile.clear();
 		m_pState->sCurrentCardId = Result.Card->sId;
 		m_pState->Projection->UpdateCard(*Result.Card);
 		// S5: 저장 경로의 대칭 가드 - false 와 비교한다(spec §3.4.4).
@@ -1985,6 +2145,7 @@ bool C_DOCUMENT_PAGE::Save(bool _bInteractive)
 		m_pState->Projection->SetCardDirty(Result.Card->sId, false);
 		if (bWasDirty) { m_pState->CardList.NotifyCardDirtyChanged(Result.Card->sId); }
 	}
+	m_pState->refresh_footer_(true);
 	// 원본의 저장은 update_card 로 행만 고친다 - 선택·현재가 남는다.
 	if (!m_pState->refresh_cards(false)) { return(false); }
 	// 원본 save_current: 저장한 카드(바뀐 것이 없어도)의 결속 파일을 맞춘다.
@@ -2216,6 +2377,26 @@ void C_DOCUMENT_PAGE::ShowFind(bool _bReplace)
 	m_pState->FindBar.ShowFind(_bReplace);
 }
 
+void C_DOCUMENT_PAGE::ShowNotice(const std::wstring& _sText)
+{
+	// 조립 문안(sShownStatus)은 건드리지 않는다 - 다음 상태 변화가 이 안내를 덮는다.
+	if (m_pState->hStatusLabel) { ::SetWindowTextW(m_pState->hStatusLabel, _sText.c_str()); }
+}
+
+void C_DOCUMENT_PAGE::SetDraftNotice(const std::string& _sDraftId, const std::wstring& _sText, bool _bFailed)
+{
+	auto& State = *m_pState;
+	std::optional<S_STATE::S_DRAFT_NOTICE> Notice;
+	if (!_sText.empty()) { Notice = S_STATE::S_DRAFT_NOTICE{ _sDraftId, _sText, _bFailed }; }
+	// 창은 상태를 맞출 때마다 부른다 - 바뀐 때만 다시 조립한다.
+	if (State.DraftNotice == Notice) { return; }
+	State.DraftNotice = std::move(Notice);
+	State.refresh_footer_();
+}
+
+HWND C_DOCUMENT_PAGE::StatusLabelHwnd() const noexcept { return(m_pState->hStatusLabel); }
+HWND C_DOCUMENT_PAGE::CancelButtonHwnd() const noexcept { return(m_pState->hCancelButton); }
+HWND C_DOCUMENT_PAGE::SaveButtonHwnd() const noexcept { return(m_pState->hSaveButton); }
 HWND C_DOCUMENT_PAGE::CardListHwnd() const noexcept { return(m_pState->CardList.m_hWnd); }
 C_CARD_LIST& C_DOCUMENT_PAGE::CardList() const noexcept { return(m_pState->CardList); }
 C_TEXT_EDITOR& C_DOCUMENT_PAGE::Editor() const noexcept { return(m_pState->Editor); }

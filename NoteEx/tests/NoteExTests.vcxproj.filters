@@ -513,5 +513,8 @@
 	<ClCompile Include="harness\src\w6_app_history_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="harness\src\w5_app_footer_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
   </ItemGroup>
 </Project>

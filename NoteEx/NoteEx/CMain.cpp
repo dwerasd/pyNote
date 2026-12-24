@@ -293,6 +293,7 @@ void C_MAIN::update_title_()
 void C_MAIN::update_status_()
 {
 	if (!m_pApplication || !m_hStatus || !::IsWindow(m_hStatus)) { return; }
+	this->forward_draft_notice_();
 	std::wstring sText;
 	if (!m_sDocumentId)
 	{
@@ -331,7 +332,7 @@ std::wstring C_MAIN::save_state_text_() const
 			return(m_DraftNotice->sText);
 		}
 	}
-	// 결속 파일의 상태 문구(쓰기 실패 등). 편집기 바닥 라벨이 없는 창이라 상태 바가 보인다.
+	// 결속 파일의 상태 문구(쓰기 실패 등). 편집면 아래 상태 자리와 같은 문구다.
 	if (const std::wstring& sFile = m_DocumentPage.FileStatusText(); !sFile.empty()) { return(sFile); }
 	return(pynote::shell::ComposeSaveStateText(bSession, bDirty, bCardFailed));
 }
@@ -340,7 +341,17 @@ std::wstring C_MAIN::save_state_text_() const
 void C_MAIN::refresh_save_state_()
 {
 	if (m_bCleaned || !m_pApplication || !m_sDocumentId) { return; }
+	this->forward_draft_notice_();
 	if (this->save_state_text_() != m_sShownSaveState) { this->update_status_(); }
+}
+
+void C_MAIN::forward_draft_notice_()
+{
+	if (m_DraftNotice)
+	{
+		m_DocumentPage.SetDraftNotice(m_DraftNotice->sDraftId, m_DraftNotice->sText, m_DraftNotice->bFailed);
+	}
+	else { m_DocumentPage.SetDraftNotice({}, {}, false); }
 }
 
 // 원본 _sync_session - 새 편집은 "초안 보호됨" 을 "편집 중" 으로 되돌리고 실패 표시는 남긴다.
@@ -354,16 +365,13 @@ void C_MAIN::OnDraftEdited()
 void C_MAIN::ShowDraftProtected(const std::string& _sDraftId, std::int64_t _nUpdatedAtUs)
 {
 	if (m_bCleaned || m_DocumentPage.HasSaveFailed()) { return; }
-	const __time64_t nSeconds = static_cast<__time64_t>(_nUpdatedAtUs / 1000000);
-	std::tm Local{};
-	wchar_t szTime[16]{};
-	if (::_localtime64_s(&Local, &nSeconds) != 0 ||
-		std::wcsftime(szTime, ARRAYSIZE(szTime), L"%H:%M:%S", &Local) == 0)
+	const std::wstring sTime = pynote::shell::FormatClockTime(_nUpdatedAtUs);
+	if (sTime.empty())
 	{
 		DBGPRINT(L"초안 보호 시각 변환에 실패했습니다");
 		return;
 	}
-	m_DraftNotice = S_DRAFT_NOTICE{ _sDraftId, std::wstring(L"초안 보호됨 ") + szTime, false };
+	m_DraftNotice = S_DRAFT_NOTICE{ _sDraftId, L"초안 보호됨 " + sTime, false };
 	this->refresh_save_state_();
 }
 

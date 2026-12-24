@@ -278,6 +278,7 @@
     <ClInclude Include="CTextEditorUia.h" />
     <ClInclude Include="CEditorDropTarget.h" />
 	<ClInclude Include="CFindBar.h" />
+    <ClInclude Include="CMessageBoxLabels.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="CApplication.cpp" />

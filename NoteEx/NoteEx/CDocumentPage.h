@@ -217,6 +217,16 @@ public:
 	void ShowHistory();
 	void ShowFind(bool _bReplace);
 
+	// 원본 CardEditorWorkspace 의 편집면 아래 줄(상태 · 취소 · 저장)이다. 단추는 연결 카드가 있을 때만
+	// 켜지고 누르면 창의 IDM_BACK·IDM_SAVE_CARD 와 같은 경로로 간다.
+	// 원본 show_notice: 다음 상태 변화까지 상태 자리에 안내를 남긴다.
+	void ShowNotice(const std::wstring& _sText);
+	// 창이 쥔 초안 통지("초안 보호됨"·"저장 실패")다. 빈 문안이면 걷는다. 그 초안의 세션일 때만 쓴다.
+	void SetDraftNotice(const std::string& _sDraftId, const std::wstring& _sText, bool _bFailed);
+	HWND StatusLabelHwnd() const noexcept;
+	HWND CancelButtonHwnd() const noexcept;
+	HWND SaveButtonHwnd() const noexcept;
+
 	HWND CardListHwnd() const noexcept;
 	// 컨트롤 자체 API(스크롤 오프셋·프레임 관측)에 닿는 자리다.
 	C_CARD_LIST& CardList() const noexcept;

@@ -106,6 +106,8 @@ private:
 
 	std::wstring save_state_text_() const;
 	void refresh_save_state_();
+	// 편집면 아래 상태 표시가 같은 초안 통지를 보게 넘긴다.
+	void forward_draft_notice_();
 	void protect_on_deactivate_();
 	void abandon_document_();
 	bool save_geometry();

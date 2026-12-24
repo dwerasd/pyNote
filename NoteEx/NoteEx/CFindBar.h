@@ -48,6 +48,8 @@ public:
 	bool IsShown() const;
 	// 지금 DPI 의 막대 높이(px).
 	int PreferredHeight() const;
+	// 막대 컨트롤과 같은 글꼴(지금 DPI)이다. 편집면 아래 줄이 함께 쓴다. 막대가 주인이다.
+	HFONT Font() { if (this->m_hWnd && this->IsWindow()) { this->ensure_font_(); } return(m_hFont); }
 	HWND FindHwnd() const noexcept { return(m_hFind); }
 	HWND ReplaceHwnd() const noexcept { return(m_hReplace); }
 

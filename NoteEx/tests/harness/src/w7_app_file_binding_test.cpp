@@ -124,6 +124,14 @@ namespace
 	{
 		return(C_APP_FIXTURE::StatusText(_Window).find(_sText) != std::wstring::npos);
 	}
+
+	// 편집면 아래 상태 자리(원본 status_label)의 글자다.
+	std::wstring footer_text(C_MAIN& _Window)
+	{
+		wchar_t Text[256]{};
+		::GetWindowTextW(_Window.DocumentPage().StatusLabelHwnd(), Text, 256);
+		return(Text);
+	}
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_file_actions_own_ctrl_o_and_use_window_shortcut_context
@@ -185,6 +193,8 @@ TEST_CASE("an opened file is bound to one card and saving rewrites it in its own
 	CHECK(Fixture.Card(sCardId).sBody == u8"처음\n다음\n마지막\n"_s);
 	CHECK(Fixture.RevisionCount(sCardId) == nRevisions + 1);
 	CHECK(status_has(Window, L"모든 변경 저장됨"));
+	CHECK(footer_text(Window).starts_with(L"저장됨 "));
+	CHECK(footer_text(Window).ends_with(L" · 파일 메모.txt"));
 	CHECK(Fixture.nExternalAsks == 0);
 	CHECK(Fixture.Messages.empty());
 
@@ -213,6 +223,7 @@ TEST_CASE("a failed file write leaves the user file intact and the next save ret
 	CHECK(Fixture.RevisionCount(sCardId) == nRevisions + 1);
 	CHECK(read_bytes(Path) == u8"원본\n"_s);
 	CHECK(status_has(Window, WRITE_FAILED));
+	CHECK(footer_text(Window).starts_with(WRITE_FAILED));
 	for (const auto& Entry : fs::directory_iterator(Path.parent_path()))
 	{
 		CHECK(Entry.path().extension() != L".tmp");

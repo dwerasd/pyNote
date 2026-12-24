@@ -107,6 +107,9 @@ namespace pynote::shell
 	// 아니라 결과 열거를 돌려준다. 편집기 상태 5단계 이식(W5)에서 상세를 실어 올린다.
 	std::wstring ComposeSaveStateText(bool _bHasSession, bool _bDirty, bool _bSaveFailed);
 
+	// 원본 CardEditor._format_time: 마이크로초 epoch 를 현지 "HH:MM:SS" 로. 변환에 실패하면 빈 문자열이다.
+	std::wstring FormatClockTime(std::int64_t _nEpochUs);
+
 	// 원본 _install_page(main_window.py:515~520)·apply_document_change(:560) 의 제목 규칙.
 	std::wstring ComposeWindowTitle(const std::optional<std::wstring>& _sDocumentTitle);
 

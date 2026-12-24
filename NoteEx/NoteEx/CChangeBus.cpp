@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
+#include <cwchar>
 #include <exception>
 #include <utility>
 
@@ -187,6 +189,19 @@ namespace pynote::shell
 		if (_bSaveFailed) { return(std::wstring(L"저장 실패 — 다시 시도")); }
 		if (_bDirty) { return(std::wstring(L"편집 중")); }
 		return(std::wstring(L"모든 변경 저장됨"));
+	}
+
+	std::wstring FormatClockTime(std::int64_t _nEpochUs)
+	{
+		const __time64_t nSeconds = static_cast<__time64_t>(_nEpochUs / 1000000);
+		std::tm Local{};
+		wchar_t szTime[16]{};
+		if (::_localtime64_s(&Local, &nSeconds) != 0 ||
+			std::wcsftime(szTime, sizeof(szTime) / sizeof(szTime[0]), L"%H:%M:%S", &Local) == 0)
+		{
+			return(std::wstring{});
+		}
+		return(std::wstring(szTime));
 	}
 
 	std::wstring ComposeWindowTitle(const std::optional<std::wstring>& _sDocumentTitle)

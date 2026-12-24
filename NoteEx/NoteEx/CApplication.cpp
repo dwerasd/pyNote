@@ -6,6 +6,7 @@
 #include "CDocumentListShell.h"
 #include "CHistoryView.h"
 #include "CMain.h"
+#include "CMessageBoxLabels.h"
 #include "CSearchDialog.h"
 #include "CSettingsDialog.h"
 #include "CThreadModalGuard.h"
@@ -191,15 +192,14 @@ S_APPLICATION_SERVICES ProductionServices()
 		// 전경 전환은 OS 규칙상 거절될 수 있다 - 시도하되 활성 토큰 등록이 관측 지점이다.
 		::SetForegroundWindow(_hWindow);
 	};
-	// CEILING: 원본 세 버튼 라벨(저장 / 버리기 / 계속 편집)은 comctl32 v6 TaskDialog 가 있어야
-	// 한다 - 매니페스트를 올리면 바꾼다. 기본 단추는 원본처럼 저장이다.
+	// 원본 _ask_close_choice 의 세 라벨이다. 기본 단추는 원본처럼 저장이고 Esc·닫기는 계속 편집이다.
 	Services.AskLeave = [](HWND _hEditor)
 	{
 		// 질문 중에 다른 창을 고치면 그 창은 다시 묻지 않는다 - 원본처럼 전 창을 막는다.
 		const C_THREAD_MODAL_GUARD Guard(_hEditor);
+		const C_MESSAGE_BOX_LABELS Labels(L"저장", L"버리기", L"계속 편집");
 		const int nChoice = ::MessageBoxW(_hEditor,
-			L"저장하지 않은 변경이 있습니다.\n"
-			L"예: 저장 / 아니요: 버리기 / 취소: 계속 편집",
+			L"저장하지 않은 변경이 있습니다.",
 			L"미저장 초안", MB_YESNOCANCEL | MB_ICONQUESTION);
 		return(nChoice == IDYES ? C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save :
 			nChoice == IDNO ? C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard :
@@ -240,13 +240,14 @@ S_APPLICATION_SERVICES ProductionServices()
 		const C_THREAD_MODAL_GUARD Guard(_hOwner);
 		return(pynote::shell::PickImportFileWithSystemDialog(_hOwner));
 	};
-	// CEILING: AskLeave 와 같다 - 원본 단추 라벨(복구 / 버리기 / 나중에)과 접히는 상세 칸은
-	// comctl32 v6 TaskDialog 가 있어야 한다. 기본 단추는 원본처럼 복구이고 Esc·닫기는 나중에다.
+	// 원본 _ask_recovery_choice 의 세 라벨이다. 기본 단추는 원본처럼 복구이고 Esc·닫기는 나중에다.
+	// CEILING: 원본의 접히는 상세 칸은 comctl32 v6 TaskDialog 가 있어야 한다.
 	Services.AskRecovery = [](HWND _hOwner,
 		const pynote::core::application::S_DRAFT_RECOVERY_CANDIDATE& _Candidate,
 		C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT _eContext)
 	{
 		const C_THREAD_MODAL_GUARD Guard(_hOwner);
+		const C_MESSAGE_BOX_LABELS Labels(L"복구", L"버리기", L"나중에");
 		const int nChoice = ::MessageBoxW(_hOwner,
 			ComposeRecoveryQuestion(_Candidate, _eContext).c_str(),
 			L"미저장 초안 발견", MB_YESNOCANCEL | MB_ICONQUESTION | MB_APPLMODAL);
@@ -325,7 +326,6 @@ std::wstring ComposeRecoveryQuestion(
 	sText += _eContext == C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT::Startup
 		? L"\n복구하면 초안 편집을 계속하고, 나중에는 초안을 보존합니다."
 		: L"\n복구하면 초안으로 편집을 계속합니다.";
-	sText += L"\n예: 복구 / 아니요: 버리기 / 취소: 나중에";
 	sText += L"\n\n[확정본]\n" + preview(_Candidate.sCommittedText);
 	sText += L"\n\n[recovery draft]\n" + preview(_Candidate.Draft.sDraftText);
 	return(sText);
