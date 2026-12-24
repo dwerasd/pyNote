@@ -650,7 +650,8 @@ W0 계약(인자 없는 기동 → 제목 `NoteEx` → exe 옆 `.ini`)은 W3 셸
 
 - `-Database <path>`: 앱에 `--database="<path>"` 로 넘기는 격리 DB. 부모 디렉터리를 만들어 준다.
 - `-LocalAppData <dir>`: 자식 프로세스의 `LOCALAPPDATA` 를 이 임시 루트로 바꾼다(앱 INI·로컬 상태가 여기로 간다).
-- `-IniPath` 는 종전대로 **명시**한다(격리 루트 안 `pyNote\pyNote\NoteEx.ini`). `-ExpectedTitle` 은 빈 DB 첫 문서 제목 `Note 1 — pyNote`.
+- `-IniPath` 는 종전대로 **명시**한다(격리 루트 안 `pyNote\pyNote\NoteEx.ini`). `-ExpectedTitle` 은 빈 DB 첫 문서 제목 `새 문서 — pyNote`
+  (2026-12-24 사용자 확정 — 새 문서 이름을 원본 규칙으로 맞추며 종전 `Note 1 — pyNote` 를 대체).
 - 둘 다 비우면 W0 계약 그대로 돈다(하위 호환) — 단 T0 실행기는 항상 격리 인자를 넘긴다.
 
 실행기는 실행마다 `%TEMP%\NoteEx-T0-shell-<guid>\{db,local}` 을 만들고 끝에 지운다(트랜스크립트에 정리 결과 기록).
@@ -661,7 +662,7 @@ W0 계약(인자 없는 기동 → 제목 `NoteEx` → exe 옆 `.ini`)은 W3 셸
 ## 실행
 
 ```powershell
-pwsh -NoProfile -File tools/gates/shell_smoke.ps1 -Database $env:TEMP\x\db\p.sqlite3 -LocalAppData $env:TEMP\x\local -IniPath $env:TEMP\x\local\pyNote\pyNote\NoteEx.ini -ExpectedTitle 'Note 1 — pyNote'
+pwsh -NoProfile -File tools/gates/shell_smoke.ps1 -Database $env:TEMP\x\db\p.sqlite3 -LocalAppData $env:TEMP\x\local -IniPath $env:TEMP\x\local\pyNote\pyNote\NoteEx.ini -ExpectedTitle '새 문서 — pyNote'
 pwsh -NoProfile -File tools/gates/run_t0_gates.ps1   # 기본 13게이트 / -WithSmoke 14게이트(대화형 전용, W-단위 aggregate 종결 판정에 필수; -SmokeIdleSeconds 60 권장), 셸 프로브 격리 루트 자동
 ```
 

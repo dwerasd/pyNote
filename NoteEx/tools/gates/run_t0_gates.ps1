@@ -52,12 +52,12 @@ if (-not (Test-Path -LiteralPath $LogDir)) {
 
 # 셸 프로브(09~11)는 W3 계약으로 돈다(2026-08-21, 사용자 A 확정): 실행마다 임시 루트 아래 격리 DB 와
 # 임시 LOCALAPPDATA 를 만들어 앱이 사용자 실데이터(%APPDATA% 기본 DB·%LOCALAPPDATA% INI)를 열지 않게
-# 하고, 제목은 빈 DB 첫 문서 `Note 1 — pyNote`, INI 는 격리 루트 안 경로를 명시한다. 루트는 끝에 지운다.
+# 하고, 제목은 빈 DB 첫 문서 `새 문서 — pyNote`, INI 는 격리 루트 안 경로를 명시한다. 루트는 끝에 지운다.
 $shellRoot  = Join-Path ([System.IO.Path]::GetTempPath()) ('NoteEx-T0-shell-' + [guid]::NewGuid().ToString('N'))
 $shellLocal = Join-Path $shellRoot 'local'
 $shellDb    = Join-Path $shellRoot 'db\primary.sqlite3'
 $shellIni   = Join-Path $shellLocal 'pyNote\pyNote\NoteEx.ini'
-$shellTitle = 'Note 1 — pyNote'
+$shellTitle = '새 문서 — pyNote'
 New-Item -ItemType Directory -Path $shellLocal -Force | Out-Null
 New-Item -ItemType Directory -Path (Split-Path -Parent $shellDb) -Force | Out-Null
 

@@ -7,6 +7,7 @@
 #include "CSearchDialog.h"
 #include "CWindowLayout.h"
 #include "pynote/core/application/card_service.h"
+#include "pynote/core/application/document_service.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/core/application/save_coordinator.h"
 #include "pynote/core/domain/paragraph_parser.h"
@@ -336,14 +337,12 @@ struct CApplication::S_STATE : CMessageFilter
 
 	bool create_document(std::string* _psDocumentId, std::string* _psTitle)
 	{
-		std::vector<pynote::core::domain::S_DOCUMENT> Documents;
-		if (Repositories->ListDocuments(&Documents) != pynote::core::storage::E_REPO_RESULT::Ok) { return(false); }
+		pynote::core::application::C_DOCUMENT_SERVICE DocumentService(
+			Database, *Repositories, []() { return(now_us()); },
+			[this]() { return(this->make_identity("document")); });
 		pynote::core::domain::S_DOCUMENT Document;
-		Document.sId = this->make_identity("document");
-		Document.sTitle = "Note " + std::to_string(Documents.size() + 1);
-		Document.nCreatedAtUs = now_us();
-		Document.nUpdatedAtUs = Document.nCreatedAtUs;
-		if (Repositories->CreateDocument(Document) != pynote::core::storage::E_REPO_RESULT::Ok) { return(false); }
+		if (DocumentService.CreateDocument(std::nullopt, &Document) !=
+			pynote::core::application::E_DOCUMENT_RESULT::Ok) { return(false); }
 		*_psDocumentId = Document.sId;
 		*_psTitle = Document.sTitle;
 		// 발행 트리거 - 빈 DB 문서 생성 경로(PLAN-W3-0043).
