@@ -68,6 +68,7 @@ private:
 	HWND m_hWnd{ nullptr };
 	HWND m_hPath{ nullptr };
 	HWND m_hBrowse{ nullptr };
+	HWND m_hPreviousFocus{ nullptr };
 	std::vector<HWND> m_Disabled;
 	std::wstring m_sSelected;
 	bool m_bAccepted{ false };

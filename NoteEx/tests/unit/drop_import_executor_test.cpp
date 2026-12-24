@@ -9,6 +9,18 @@
 
 #include <process.h>
 
+// windows.h 의 CreateEvent 매크로가 repositories.h 의 멤버 이름을 바꾸지 않도록 뒤에 넣고 걷는다.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef CreateEvent
+#undef CreateEvent
+#endif
+
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -129,6 +141,7 @@ namespace
 	const std::string TITLE = u8s(u8"파일 드롭 실패");
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_creates_one_card_per_file_in_url_order (편집기 없는 부분)
 TEST_CASE("IMPORT-DROP one card per file in url order with one batch of created cards", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_order");
@@ -147,6 +160,7 @@ TEST_CASE("IMPORT-DROP one card per file in url order with one batch of created 
 	REQUIRE_FALSE(application::BuildDropImportReport(Execution).has_value());
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_single_success_among_multiple_files_still_connects_editor (편집기 없는 부분)
 TEST_CASE("IMPORT-DROP single success connects and blank files are reported after it", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_single");
@@ -161,6 +175,7 @@ TEST_CASE("IMPORT-DROP single success connects and blank files are reported afte
 	REQUIRE(Report->sMessage == u8s(u8"판독 실패:\n- blank.txt: 가져올 비어 있지 않은 문단이 없습니다."));
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_creation_failures_are_aggregated_and_later_files_continue (실패 문구와 후속 동작 부분)
 TEST_CASE("IMPORT-DROP creation failures give no post action and one creation section", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_fail");
@@ -177,6 +192,7 @@ TEST_CASE("IMPORT-DROP creation failures give no post action and one creation se
 	REQUIRE(Report->sMessage == u8s(u8"생성/연결 실패:\n- creation-failure.txt: boom"));
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_single_import_draft_coordinator_return_and_exception_failures (보고 문구 부분)
 TEST_CASE("IMPORT-DROP connection errors join the creation section without file names", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_connect");
@@ -198,6 +214,8 @@ TEST_CASE("IMPORT-DROP connection errors join the creation section without file 
 		u8"생성/연결 실패:\n- c.txt: why\n- raw"));
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_rejects_nonlocal_directory_and_missing_urls_before_gate (디렉터리·없는 파일 부분).
+// 나머지 문구는 src/pynote/ui/document_page.py 에서 옮겼다.
 TEST_CASE("IMPORT-DROP structural limit and read failures use the original wording", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_words");
@@ -229,6 +247,88 @@ TEST_CASE("IMPORT-DROP structural limit and read failures use the original wordi
 		== u8s(u8"판독 실패:\n- 드롭된 파일이 없습니다."));
 }
 
+// 대응 원본: src/pynote/ui/document_page.py 의 _handle_files_dropped(f"{path.name}: {error}").
+// 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
+TEST_CASE("IMPORT-DROP unreadable files report the original open error text", "[application][import][drop]")
+{
+	C_FIXTURE Fixture("drop_locked");
+	const auto Locked = Fixture.File("locked.txt", "body");
+	// 원본 str(Path) 의 repr: 구분자는 '\' 를 겹쳐 쓴다.
+	const auto quoted = [](const std::string& _sPath, char _cQuote)
+	{
+		std::string sResult(1, _cQuote);
+		for (const char c : _sPath)
+		{
+			if (c == '/' || c == '\\') { sResult += "\\\\"; }
+			else { sResult += c; }
+		}
+		sResult += _cQuote;
+		return(sResult);
+	};
+	// 시험 임시 경로는 ASCII 다(C_TEMP_TREE 가 돌려주는 것은 ANSI 문자열이다).
+	const HANDLE hLock = ::CreateFileA(Locked.sPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	REQUIRE(hLock != INVALID_HANDLE_VALUE);
+	const auto Report = application::BuildDropImportReport(Fixture.Drop({ Locked }));
+	::CloseHandle(hLock);
+	REQUIRE(Report.has_value());
+	REQUIRE(Report->sMessage == u8s(u8"판독 실패:\n- locked.txt: [Errno 13] Permission denied: ")
+		+ quoted(Locked.sPath, '\''));
+
+	std::vector<std::uint8_t> Bytes;
+	std::string sError;
+	const auto read = [&](const std::string& _sPath)
+	{
+		sError.clear();
+		REQUIRE_FALSE(platform::ReadFileBounded(_sPath, 16, &Bytes, &sError));
+		return(sError);
+	};
+	// 2 = 파일 없음, 3 = 경로 없음, 5 = 디렉터리 열기 거부.
+	const std::string sMissing = Fixture.Child("missing.txt");
+	REQUIRE(read(sMissing) == "[Errno 2] No such file or directory: " + quoted(sMissing, '\''));
+	const std::string sNoParent = Fixture.Child("absent/missing.txt");
+	REQUIRE(read(sNoParent) == "[Errno 2] No such file or directory: " + quoted(sNoParent, '\''));
+	const std::string sDirectory = Fixture.Child("folder");
+	std::filesystem::create_directory(sDirectory);
+	REQUIRE(read(sDirectory) == "[Errno 13] Permission denied: " + quoted(sDirectory, '\''));
+	// 작은따옴표가 있으면 큰따옴표로 감싸고, 인쇄 불가 문자는 이스케이프한다.
+	const std::string sQuote = Fixture.Child("it's.txt");
+	REQUIRE(read(sQuote) == "[Errno 2] No such file or directory: " + quoted(sQuote, '"'));
+	const std::string sHidden = Fixture.Child("nb") + u8s(u8"\u00a0sp\u3000x.txt");
+	const std::string sPrefix = quoted(Fixture.Child("nb"), '\'');
+	REQUIRE(read(sHidden) == "[Errno 2] No such file or directory: "
+		+ sPrefix.substr(0, sPrefix.size() - 1) + "\\xa0sp\\u3000x.txt'");
+	// 그 밖의 코드는 네이티브 문구를 그대로 둔다(123 = 잘못된 이름).
+	REQUIRE(read(Fixture.Child("a<b.txt")) == "CreateFileW failed: 123");
+}
+
+// 대응 원본: src/pynote/ui/document_page.py 의 _report_drop_errors 가 쓰는 Path.name.
+// 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
+TEST_CASE("IMPORT-DROP report names follow Path name for drive and share roots", "[application][import][drop]")
+{
+	const auto line = [](const std::string& _sPath)
+	{
+		application::S_DROP_IMPORT_EXECUTION Execution;
+		Execution.ReadFailures.push_back({ _sPath, application::E_DROP_IMPORT_FAILURE_KIND::ReadFailed, "d" });
+		const std::string sMessage = application::BuildDropImportReport(Execution)->sMessage;
+		return(sMessage.substr(sMessage.find("\n- ") + 3));
+	};
+	// 기대값은 원본 PureWindowsPath(...).name 실행 결과다.
+	for (const char* pszRoot : { "C:/", "C:", "C:\\", "/", "//server/share/", "//server/share",
+		"\\\\server\\share\\", "//server", "//?/C:/", "//?/UNC/server/share/" })
+	{
+		CAPTURE(pszRoot);
+		REQUIRE(line(pszRoot) == ": d");
+	}
+	REQUIRE(line("//server/share/x") == "x: d");
+	REQUIRE(line("//server/share/dir/") == "dir: d");
+	REQUIRE(line("//server//x") == "x: d");
+	REQUIRE(line("//?/C:/a") == "a: d");
+	REQUIRE(line("C:x") == "x: d");
+	REQUIRE(line("C:/a/b/") == "b: d");
+}
+
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_import_source_is_recorded_in_card_operation_and_event (카드 출처 부분)
 TEST_CASE("IMPORT-DROP card creator port keeps the source and reports the original text", "[application][import][drop]")
 {
 	C_FIXTURE Fixture("drop_port");

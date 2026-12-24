@@ -39,7 +39,6 @@ namespace
 	using pynote::harness::TestWindow;
 	using pynote::harness::TestWindowOptions;
 	using pynote::harness::wait_until;
-	using namespace std::chrono_literals;
 
 	constexpr int ID_BROWSE = 4102;
 
@@ -291,6 +290,95 @@ TEST_CASE("IMPORT-DLG initial layout matches the original fields and defaults", 
 	REQUIRE(Log.Warnings.empty());
 }
 
+TEST_CASE("IMPORT-DLG stays inside the work area when the owner is partly off screen", "[import][harness][win32]")
+{
+	const bool bRightBottom = GENERATE(true, false);
+	TestWindow Owner(TestWindowOptions{ L"import owner", 600, 400, true });
+	// 모든 화면의 바깥 모서리에 걸쳐 소유자 가운데가 화면 밖이 되게 놓는다.
+	const int nLeft = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+	const int nTop = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+	const int nX = bRightBottom ? nLeft + ::GetSystemMetrics(SM_CXVIRTUALSCREEN) - 40 : nLeft - 560;
+	const int nY = bRightBottom ? nTop + ::GetSystemMetrics(SM_CYVIRTUALSCREEN) - 40 : nTop - 360;
+	REQUIRE(::SetWindowPos(Owner.hwnd(), nullptr, nX, nY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+	S_PORT_LOG Log;
+	C_IMPORT_DIALOG Dialog(Log.Ports());
+	REQUIRE(Dialog.Open(module(), Owner.hwnd()));
+	MONITORINFO Monitor{};
+	Monitor.cbSize = sizeof(Monitor);
+	REQUIRE(::GetMonitorInfoW(::MonitorFromWindow(Owner.hwnd(), MONITOR_DEFAULTTONEAREST), &Monitor));
+	RECT Frame{};
+	REQUIRE(::GetWindowRect(Dialog.Hwnd(), &Frame));
+	CAPTURE(Frame.left, Frame.top, Frame.right, Frame.bottom, Monitor.rcWork.left, Monitor.rcWork.top,
+		Monitor.rcWork.right, Monitor.rcWork.bottom);
+	REQUIRE(Frame.left >= Monitor.rcWork.left);
+	REQUIRE(Frame.top >= Monitor.rcWork.top);
+	REQUIRE(Frame.right <= Monitor.rcWork.right);
+	REQUIRE(Frame.bottom <= Monitor.rcWork.bottom);
+}
+
+TEST_CASE("IMPORT-DLG closing returns keyboard focus to the owner child that had it", "[import][harness][win32]")
+{
+	C_TEMP_DIR Temp("focus");
+	const std::filesystem::path File = Temp.File(L"note.txt", "body");
+	TestWindow Owner(TestWindowOptions{ L"import owner", 600, 400, true });
+	const auto child = [&]()
+	{
+		return(::CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 20, Owner.hwnd(),
+			nullptr, module(), nullptr));
+	};
+	const HWND hEditor = child();
+	const HWND hOther = child();
+	REQUIRE(hEditor != nullptr);
+	REQUIRE(hOther != nullptr);
+	S_PORT_LOG Log;
+	C_IMPORT_DIALOG Dialog(Log.Ports());
+	const auto open_from_editor = [&]()
+	{
+		::SetFocus(hEditor);
+		REQUIRE(::GetFocus() == hEditor);
+		REQUIRE(Dialog.Open(module(), Owner.hwnd()));
+		REQUIRE(::GetFocus() == Dialog.PathHwnd());
+	};
+
+	open_from_editor();
+	click(Dialog.Hwnd(), IDCANCEL);
+	REQUIRE(::GetFocus() == hEditor);
+
+	open_from_editor();
+	REQUIRE(press(Dialog.Hwnd(), VK_ESCAPE));
+	REQUIRE(::GetFocus() == hEditor);
+
+	open_from_editor();
+	::SendMessageW(Dialog.Hwnd(), WM_CLOSE, 0, 0);
+	REQUIRE(::GetFocus() == hEditor);
+
+	open_from_editor();
+	Log.Answers = { File.generic_wstring() };
+	click(Dialog.Hwnd(), ID_BROWSE);
+	click(Dialog.Hwnd(), IDOK);
+	REQUIRE(Dialog.Accepted());
+	REQUIRE(::GetFocus() == hEditor);
+
+	// 닫히는 동안 소유자 쪽이 다른 곳으로 포커스를 옮기면 그대로 둔다.
+	open_from_editor();
+	Owner.set_handler([&](UINT _uMessage, WPARAM, LPARAM, LRESULT& _Result)
+	{
+		if (_uMessage != WM_SETFOCUS) { return false; }
+		::SetFocus(hOther);
+		_Result = 0;
+		return true;
+	});
+	click(Dialog.Hwnd(), IDCANCEL);
+	REQUIRE(::GetFocus() == hOther);
+	Owner.set_handler({});
+
+	// 기억해 둔 창이 사라졌으면 아무것도 되돌리지 않는다.
+	open_from_editor();
+	REQUIRE(::DestroyWindow(hEditor));
+	click(Dialog.Hwnd(), IDCANCEL);
+	REQUIRE(::GetFocus() == Owner.hwnd());
+}
+
 TEST_CASE("IMPORT-DLG ok requires an existing regular file and browse keeps the last path", "[import][harness][win32]")
 {
 	C_TEMP_DIR Temp("dialog");
@@ -486,7 +574,7 @@ TEST_CASE("IMPORT-DLG modal run starts the import with the document read after a
 		active, Log.Ports()));
 	REQUIRE(nDocumentReads == 1);
 	REQUIRE(::IsWindowEnabled(Owner.hwnd()));
-	REQUIRE(wait_until([&]() { return(pController->PendingCount() == 0); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(pController->PendingCount() == 0); }, std::chrono::milliseconds(5000)));
 	REQUIRE(Fixture.Completed == std::vector<std::string>{ "modal body" });
 	REQUIRE(Fixture.Failures.empty());
 
@@ -502,13 +590,13 @@ TEST_CASE("IMPORT-HOST reads on a worker thread and commits and reports on the o
 	const auto pController = Fixture.Controller(Host);
 
 	pController->StartImport("window-1", std::string("document-1"), Fixture.Utf8File(L"a.txt", "thread body"));
-	REQUIRE(wait_until([&]() { return(Fixture.Imported == 1); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(Fixture.Imported == 1); }, std::chrono::milliseconds(5000)));
 	REQUIRE(Fixture.ReaderThread != ::GetCurrentThreadId());
 	REQUIRE(Fixture.CompletionThread == ::GetCurrentThreadId());
 	REQUIRE(Fixture.CardCount() == 1);
 
 	pController->StartImport("window-1", std::string("document-1"), Fixture.Utf8File(L"blank.txt", " \r\n"));
-	REQUIRE(wait_until([&]() { return(!Fixture.Failures.empty()); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(!Fixture.Failures.empty()); }, std::chrono::milliseconds(5000)));
 	REQUIRE(Fixture.FailureThread == ::GetCurrentThreadId());
 	REQUIRE(Fixture.Failures == std::vector<std::string>{ u8s(u8"가져올 비어 있지 않은 문단이 없습니다.") });
 	REQUIRE(pController->PendingCount() == 0);
@@ -523,11 +611,11 @@ TEST_CASE("IMPORT-HOST keeps delivering after a router throws", "[import][harnes
 	Fixture.ThrowOnCompletion = true;
 
 	pController->StartImport("window-1", std::string("document-1"), Fixture.Utf8File(L"a.txt", "first"));
-	REQUIRE(wait_until([&]() { return(Fixture.Completed.size() == 1); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(Fixture.Completed.size() == 1); }, std::chrono::milliseconds(5000)));
 	// 원본 슬롯에서 router 가 던지면 imported 는 방출되지 않는다.
 	REQUIRE(Fixture.Imported == 0);
 	pController->StartImport("window-1", std::string("document-1"), Fixture.Utf8File(L"b.txt", "second"));
-	REQUIRE(wait_until([&]() { return(Fixture.Imported == 1); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(Fixture.Imported == 1); }, std::chrono::milliseconds(5000)));
 }
 
 TEST_CASE("IMPORT-HOST shutdown discards a running import", "[import][harness][win32]")
@@ -542,7 +630,7 @@ TEST_CASE("IMPORT-HOST shutdown discards a running import", "[import][harness][w
 	REQUIRE(::WaitForSingleObject(Fixture.Entered, 5000) == WAIT_OBJECT_0);
 	pController->BeginShutdown();
 	::SetEvent(Fixture.Release);
-	REQUIRE(wait_until([&]() { return(pController->PendingCount() == 0); }, 5000ms));
+	REQUIRE(wait_until([&]() { return(pController->PendingCount() == 0); }, std::chrono::milliseconds(5000)));
 	REQUIRE(Fixture.CardCount() == 0);
 	REQUIRE(Fixture.Completed.empty());
 	REQUIRE(Fixture.Failures.empty());
@@ -566,7 +654,7 @@ TEST_CASE("IMPORT-HOST destroyed mid import joins the worker and delivers nothin
 	const HWND hHost = Host.Hwnd();
 	// 창이 밖에서 먼저 사라지는 경우도 같은 결과여야 한다.
 	if (bExternal) { REQUIRE(::DestroyWindow(hHost)); }
-	std::thread Releaser([&]() { std::this_thread::sleep_for(100ms); ::SetEvent(Fixture.Release); });
+	std::thread Releaser([&]() { std::this_thread::sleep_for(std::chrono::milliseconds(100)); ::SetEvent(Fixture.Release); });
 	Host.Destroy();
 	const bool bJoined = Fixture.ReaderDone;
 	Releaser.join();

@@ -481,6 +481,7 @@ TEST_CASE("PLAN-W7-0018 import worker generalizes oserror", "[application][impor
 	REQUIRE(Fixture.Bodies("document-1").empty());
 }
 
+// 대응 원본: tests/integration/test_import.py::test_import_rejects_one_byte_over_limit_after_bounded_read (컨트롤러 경유 부분)
 TEST_CASE("IMPORT-CTRL oversized file reports the per file limit after a bounded read", "[application][import]")
 {
 	C_FIXTURE Fixture("ctrl_limit");
@@ -499,6 +500,7 @@ TEST_CASE("IMPORT-CTRL oversized file reports the per file limit after a bounded
 	REQUIRE(Fixture.Bodies("document-1").empty());
 }
 
+// 대응 원본: tests/integration/test_import.py::test_decode_import_bytes_honors_bom_utf8_and_fixed_ansi_fallback (컨트롤러 경유 부분)
 TEST_CASE("IMPORT-CTRL decodes with the legacy fallback and keeps one card per file", "[application][import]")
 {
 	C_FIXTURE Fixture("ctrl_cp949");
@@ -514,6 +516,7 @@ TEST_CASE("IMPORT-CTRL decodes with the legacy fallback and keeps one card per f
 	REQUIRE(Fixture.Count("capture_operations") == 1);
 }
 
+// 대응 원본 없음. 원본은 QObject 수명이 늦은 신호를 끊고, 네이티브는 컨트롤러가 직접 막는다.
 TEST_CASE("IMPORT-CTRL drops a result that arrives after the controller is gone", "[application][import]")
 {
 	C_FIXTURE Fixture("ctrl_gone");
@@ -535,6 +538,7 @@ TEST_CASE("IMPORT-CTRL drops a result that arrives after the controller is gone"
 	REQUIRE(Fixture.Failures.empty());
 }
 
+// 대응 원본 없음. 작업 스레드를 띄우지 못하는 경로는 네이티브 실행기 이음매에만 있다.
 TEST_CASE("IMPORT-CTRL reports a task runner that cannot start", "[application][import]")
 {
 	C_FIXTURE Fixture("ctrl_runner");
@@ -550,6 +554,7 @@ TEST_CASE("IMPORT-CTRL reports a task runner that cannot start", "[application][
 	REQUIRE(Fixture.Failures.size() == 1);
 }
 
+// 대응 원본: tests/integration/test_import.py::test_card_service_rejects_extended_whitespace_without_side_effects (문구 부분)
 TEST_CASE("IMPORT-CTRL card creator port reports the original texts", "[application][import]")
 {
 	C_FIXTURE Fixture("ctrl_creator");

@@ -94,6 +94,8 @@ bool C_IMPORT_DIALOG::Open(HINSTANCE _hInstance, HWND _hOwner)
 	m_hOwner = _hOwner ? ::GetAncestor(_hOwner, GA_ROOT) : nullptr;
 	m_bAccepted = false;
 	m_sSelected.clear();
+	// 대화 상자가 포커스를 가져가기 전에 기억한다(닫을 때 되돌린다).
+	m_hPreviousFocus = ::GetFocus();
 	const std::vector<WORD> Template = dialog_template();
 	if (!::CreateDialogIndirectParamW(_hInstance, reinterpret_cast<const DLGTEMPLATE*>(Template.data()),
 		m_hOwner, &C_IMPORT_DIALOG::DialogProcedure, reinterpret_cast<LPARAM>(this)) || !m_hWnd)
@@ -184,6 +186,13 @@ void C_IMPORT_DIALOG::close_(bool _bAccepted) noexcept
 	// 다시 켠 뒤 파괴해야 활성화가 소유자에게 돌아간다.
 	this->enable_others_();
 	::DestroyWindow(m_hWnd);
+	// 원본 QDialog 는 닫으면 exec 전의 위젯에 포커스를 돌려주지만, Win32 는 소유자 창까지만
+	// 돌려준다. 그 사이 다른 곳(처리기·오류 상자)이 포커스를 옮겼으면 건드리지 않는다.
+	const HWND hFocus = ::GetFocus();
+	if (m_hOwner && (!hFocus || hFocus == m_hOwner) && ::IsChild(m_hOwner, m_hPreviousFocus))
+	{
+		::SetFocus(m_hPreviousFocus);
+	}
 }
 
 INT_PTR CALLBACK C_IMPORT_DIALOG::DialogProcedure(HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam)
@@ -258,15 +267,24 @@ INT_PTR C_IMPORT_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARAM)
 	case WM_INITDIALOG:
 	{
 		if (!this->create_controls_()) { ::DestroyWindow(m_hWnd); return(FALSE); }
-		// 원본 QDialog 처럼 소유자 가운데에 띄운다.
+		// 원본 QDialog 처럼 소유자 가운데에 띄우되, 소유자 화면의 작업 영역 밖으로는 내보내지 않는다.
 		RECT Owner{};
 		RECT Self{};
 		if (m_hOwner && ::GetWindowRect(m_hOwner, &Owner) && ::GetWindowRect(m_hWnd, &Self))
 		{
-			::SetWindowPos(m_hWnd, nullptr,
-				Owner.left + ((Owner.right - Owner.left) - (Self.right - Self.left)) / 2,
-				Owner.top + ((Owner.bottom - Owner.top) - (Self.bottom - Self.top)) / 2,
-				0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+			const LONG nWidth = Self.right - Self.left;
+			const LONG nHeight = Self.bottom - Self.top;
+			LONG nX = Owner.left + ((Owner.right - Owner.left) - nWidth) / 2;
+			LONG nY = Owner.top + ((Owner.bottom - Owner.top) - nHeight) / 2;
+			MONITORINFO Monitor{};
+			Monitor.cbSize = sizeof(Monitor);
+			if (::GetMonitorInfoW(::MonitorFromWindow(m_hOwner, MONITOR_DEFAULTTONEAREST), &Monitor))
+			{
+				// 작업 영역이 대화 상자보다 작으면 왼쪽·위를 맞춘다(제목 표시줄이 보여야 한다).
+				nX = (std::max)(Monitor.rcWork.left, (std::min)(nX, Monitor.rcWork.right - nWidth));
+				nY = (std::max)(Monitor.rcWork.top, (std::min)(nY, Monitor.rcWork.bottom - nHeight));
+			}
+			::SetWindowPos(m_hWnd, nullptr, nX, nY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 		}
 		::SetFocus(m_hPath);
 		return(FALSE);

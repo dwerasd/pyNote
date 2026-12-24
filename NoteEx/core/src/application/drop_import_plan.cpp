@@ -23,13 +23,29 @@ namespace pynote::core::application
 			return std::string(reinterpret_cast<const char*>(text));
 		}
 
-		// 원본 Path.name - 마지막 구분자 뒤 조각이다(끝 구분자는 버린다).
+		// 원본 Path.name - 드라이브(X: 또는 UNC 서버\공유) 뒤의 마지막 조각이다(끝 구분자는
+		// 버린다). 루트뿐이면 빈 문자열이다.
 		std::string file_name(const std::string& path)
 		{
+			const auto separator = [](char c) { return c == '\\' || c == '/'; };
+			std::size_t anchor = 0;
+			if (path.size() >= 2 && separator(path[0]) && separator(path[1])) {
+				// \\?\UNC\ 는 그 뒤의 서버\공유까지가 드라이브다.
+				const bool longUnc = path.size() >= 8 && path[2] == '?' && separator(path[3])
+					&& (path[4] | 0x20) == 'u' && (path[5] | 0x20) == 'n' && (path[6] | 0x20) == 'c'
+					&& separator(path[7]);
+				const std::size_t server = path.find_first_of("\\/", longUnc ? 8 : 2);
+				const std::size_t share = server == std::string::npos
+					? std::string::npos : path.find_first_of("\\/", server + 1);
+				anchor = share == std::string::npos ? path.size() : share;
+			}
+			else if (path.size() >= 2 && path[1] == ':') {
+				anchor = 2;
+			}
 			const std::size_t end = path.find_last_not_of("\\/");
-			if (end == std::string::npos) { return {}; }
+			if (end == std::string::npos || end < anchor) { return {}; }
 			const std::size_t slash = path.find_last_of("\\/", end);
-			const std::size_t begin = slash == std::string::npos ? 0 : slash + 1;
+			const std::size_t begin = slash == std::string::npos || slash < anchor ? anchor : slash + 1;
 			return path.substr(begin, end - begin + 1);
 		}
 

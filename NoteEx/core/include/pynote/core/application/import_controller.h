@@ -37,6 +37,8 @@ namespace pynote::core::application
 	using ImportTaskRunner = std::function<void(ImportTask)>;
 	// 작업 스레드에서 불러 소유 스레드에서 실행하게 한다. 폐기해도 된다(종료 중).
 	using ImportOwnerPoster = std::function<void(ImportTask)>;
+	// 소유 스레드뿐 아니라 작업 스레드(읽기·준비 실패 기록)에서도, 동시에 불릴 수 있다. 구현은
+	// 스레드 안전해야 하고 작업 스레드를 모두 join 할 때까지 살아 있어야 한다.
 	using ImportLogSink = std::function<void(E_IMPORT_LOG_LEVEL, const std::string&)>;
 
 	struct S_IMPORT_CONTROLLER_PORTS
