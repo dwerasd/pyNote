@@ -460,6 +460,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	// 원본 protect_now 의 저장 절반이다. 조합 거부는 호출부(Protect)가 먼저 본다.
 	bool protect_draft_()
 	{
+		// 카드 생성에 실패했던 글은 여기서 다시 만든다. 또 실패해도 닫기는 저장·버리기를 묻는다.
+		if (!sDraftId && this->has_unstored_text_()) { this->synchronize_editor({ E_TEXT_INPUT_SOURCE::Typing, 1 }); }
 		if (!sDraftId) { return(true); }
 		const auto Session = pDraftCoordinator->Session(*sDraftId);
 		if (!Session || !Session->bDirty) { return(true); }
@@ -1049,7 +1051,8 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::RequestLeave()
 	if (Result == app::E_LEAVE_RESULT::Denied) { return(Result); }
 	if (m_pState->sDraftId)
 	{
-		if (m_pState->pDraftCoordinator->ReleaseSession(*m_pState->sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
+		// 원본 _release_clean_session 은 저장된 초안 행까지 지운다 - 남으면 그 카드를 다시 열 수 없다.
+		if (m_pState->pDraftCoordinator->DiscardSession(*m_pState->sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
 		{
 			return(app::E_LEAVE_RESULT::Denied);
 		}

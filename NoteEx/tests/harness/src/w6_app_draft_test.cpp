@@ -503,6 +503,23 @@ TEST_CASE("PLAN-W6-0079 the status bar never reports all saved for a dirty or fa
 	CHECK(::IsWindow(hWindow) == FALSE);
 }
 
+// 저장본까지 되돌린 카드를 떠나면 이미 쓴 초안도 사라져 다시 열린다(원본 _release_clean_session).
+TEST_CASE("a card undone to its saved text opens again after leaving it", "[W6-app][W6-draft]")
+{
+	C_APP_FIXTURE Fixture;
+	const S_SEED Seed = seed_windows(Fixture, 1)[0];
+	Fixture.Start();
+	C_MAIN& Window = Fixture.Window(0);
+	type_into(Window, Seed.sCardId);
+	deactivate(Window);
+	REQUIRE(Fixture.Drafts(Seed.sDocumentId).size() == 1);
+	undo_to_clean(Window);
+	send_message(Window.m_hWnd, WM_COMMAND, MAKEWPARAM(IDM_BACK, 0), 0);
+	REQUIRE_FALSE(Window.DocumentPage().HasSession());
+	REQUIRE(Fixture.Drafts(Seed.sDocumentId).empty());
+	REQUIRE(Window.OpenCard(Seed.sCardId));
+}
+
 TEST_CASE("a failed draft write shows the original text and keeps an emergency copy", "[W6-app][W6-draft]")
 {
 	C_APP_FIXTURE Fixture;
