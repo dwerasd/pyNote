@@ -78,9 +78,9 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hHelp, MF_STRING, IDM_LICENSES, L"오픈소스 라이선스") ||
 		!append(hHelp, MF_STRING, IDM_ABOUT, L"NoteEx 정보") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hWindow), L"창") ||
-		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hView), L"보기") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hFile), L"파일") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hEdit), L"편집") ||
+		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hView), L"보기") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hHelp), L"도움말")) { goto failed; }
 	return(hRoot);
 failed:

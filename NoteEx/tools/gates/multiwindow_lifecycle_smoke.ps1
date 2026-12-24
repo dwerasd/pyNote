@@ -129,7 +129,7 @@ public static class NoteExWindowProbe
 	public static uint FirstViewCommand(IntPtr window)
 	{
 		var menu = GetMenu(window);
-		var view = GetSubMenu(menu, 1);
+		var view = GetSubMenu(menu, 3);
 		return view == IntPtr.Zero ? UInt32.MaxValue : GetMenuItemID(view, 0);
 	}
 

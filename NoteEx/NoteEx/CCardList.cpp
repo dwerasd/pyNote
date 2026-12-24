@@ -2094,9 +2094,8 @@ IDataObject* C_CARD_LIST::CreateDragDataObject(const std::string& _sCardId) cons
 
 void C_CARD_LIST::begin_drag_()
 {
-	// CEILING: 관리자 권한(UIPI) — 승격 프로세스에서 비승격 외부 창으로의 실사용 드래그는 차단된다
-	// (NoteEx.vcxproj ReleaseMD|x64 와 NoteExTests.vcxproj 가 둘 다 RequireAdministrator 다 -
-	// 프로세스 안 드롭은 그대로 성립하고 실제 외부 드래그만 막힌다.)
+	// CEILING: 사용자가 직접 관리자 권한으로 띄우면 일반 권한 창과의 드래그가 막힌다(UIPI).
+	// 프로세스 안 드롭은 그대로 성립한다.
 	// 원본 startDrag(card_stream.py:439~488)의 순서를 그대로 돈다.
 	if (!m_pProjection || !m_DragSnapshot || !m_pDragInternal) { return; }
 	const S_CARD_DRAG_SNAPSHOT Snapshot = *m_DragSnapshot;

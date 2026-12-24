@@ -22,6 +22,10 @@ Python 실행에 필요한 제3자 구성요소는 하나다.
 
 ## NoteEx 네이티브 구성요소
 
+- **SQLite 3.50.4** — public domain. NoteEx 실행 파일에 묶이며, 소스는 이 저장소
+  밖의 `_Library/sqlite3`에서 빌드한다.
+- **WTL 10.01** — Microsoft Public License(MS-PL). 헤더는 이 저장소 밖의
+  `_Library/wtl1001`에 있고, 라이선스 전문은 `NoteEx/third_party/wtl/MS-PL.txt`에 있다.
 - **Google CCTZ v2.5** — Apache License 2.0. NoteEx는 commit
   `d2f2abda066d74c6e110b6be959d50bfb365917a`의 필요한 소스 파일을 포함한다.
   라이선스 전문과 upstream 정보는 `NoteEx/third_party/cctz/`에 있다.
