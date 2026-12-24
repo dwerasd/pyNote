@@ -335,6 +335,9 @@ public:
 	void SetActivateHandler(ActivateHandler _Handler);
 	// 원본 card_open_requested / empty_area_clicked / cards_delete_requested 의 자리다.
 	void SetOpenCardHandler(OpenCardHandler _Handler);
+	// 마지막 열기 요청이 선택을 다시 잡지 말아야 하는 요청인가. 열기 핸들러 첫머리에서 읽는다.
+	// 지금은 Shift 를 쥔 클릭만 참이다(OnLButtonUp).
+	bool OpenKeepsSelection() const noexcept { return(m_bOpenKeepsSelection); }
 	void SetEmptyAreaClickHandler(EmptyAreaClickHandler _Handler);
 	void SetDeleteHandler(DeleteHandler _Handler);
 	void SetBrowseCardHandler(BrowseCardHandler _Handler);
@@ -371,6 +374,9 @@ public:
 	E_CARD_LIST_VIEW_STATE ViewState() const noexcept { return(m_eViewState); }
 	// Shift 범위의 기준 행(Qt currentSelectionStartIndex). 카드 id 로 들고 있다가 행으로 푼다.
 	std::optional<std::size_t> AnchorRow() const;
+	// 선택이 여러 장에서 한 장으로 줄어든 뒤 부른다 - 남은 현재 카드가 앵커이자 Shift 기준이 된다
+	// (원본 set_multi_selection_enabled 의 ClearAndSelect).
+	void AnchorOnCurrent();
 	bool IsRowSelected(std::size_t _nRow) const;
 	// QTimer.singleShot(0, ...) 의 네이티브 쌍둥이. 사설 메시지 도착 시 선입선출로 실행한다.
 	void PostDeferred(std::function<void()> _Callable);
@@ -660,6 +666,7 @@ private:
 	bool m_bCtrlDragSelect{ true };
 	std::optional<std::string> m_sAnchorCardId{};
 	std::vector<std::string> m_ShiftBase;
+	bool m_bOpenKeepsSelection{ false };
 	std::optional<S_CARD_DRAG_SNAPSHOT> m_DragSnapshot{};
 	bool m_bFocusByMouse{ false };
 	bool m_bCurrentObserved{ false };

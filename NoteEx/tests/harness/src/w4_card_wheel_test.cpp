@@ -1285,6 +1285,28 @@ TEST_CASE("W4 wheel open success keeps list focus and failure restores the edito
 	Fixture.Control().CancelPendingBrowse();
 }
 
+TEST_CASE("W4 wheel browse open brings the browsed card back into view after the list scrolled away",
+	"[W4-wheel][WTL-CAP-FI-063]")
+{
+	// 원본 _browse_card -> _open_card 도 card_connected -> reveal_card(scrollTo)를 거친다.
+	// 실측 probes/par2_openfix_probe.log R5.
+	C_PAGE_FIXTURE Fixture;
+	Fixture.CreateCards(30);
+	const std::string sCard2 = Fixture.CardOfRow(2);
+	::SendMessageW(Fixture.CardListHwnd(), LB_SETCURSEL, 0, 0);
+	::SetFocus(Fixture.CardListHwnd());
+	send_wheel(Fixture.CardListHwnd(), -2 * WHEEL_TICK_ANGLE);
+	REQUIRE(Fixture.Pending() == sCard2);
+
+	// 대기 중 스크롤만 옮긴다(Ctrl 휠·스크롤바와 같다) - 탐색은 취소되지 않는다.
+	Fixture.CardList().ScrollToPixel(INT_MAX);
+	REQUIRE(Fixture.CardList().ScrollOffsetDip() > 0);
+	REQUIRE(pump_until([&Fixture]() { return(Fixture.Page().HasSession()); }, OPEN_TIMEOUT_MS));
+	require_row_visible(Fixture.CardList(), 2);
+	REQUIRE(Fixture.Selected() == std::vector<std::string>{ sCard2 });
+	Fixture.CardList().CancelPendingBrowse();
+}
+
 TEST_CASE("W4 partial wheel tick leaves an off screen current row and the scroll offset alone",
 	"[W4-wheel][WTL-CAP-RE-011][WTL-CAP-RE-012]")
 {

@@ -1875,8 +1875,301 @@ TEST_CASE("W4 typing saving and opening keep the selection and current row", "[W
 
 	send_key(hList, VK_RETURN);
 	REQUIRE(::GetFocus() == Page.EditorHwnd());
-	REQUIRE(same_selection());
+	// 원본의 열기는 reveal_card 를 거쳐 연 카드 한 장만 현재·선택으로 남긴다.
+	REQUIRE(List.Projection()->SelectedCardIds() == std::vector<std::string>{ *sCurrent });
 	REQUIRE(List.Projection()->CurrentCardId() == sCurrent);
+}
+
+// ---------------------------------------------------------------------------
+// 군 E2 — 열기 뒤의 선택(실측 probes/w4fu_audit, probes/par2_openfix_probe.log)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+	std::string card_id_at(const C_CARD_LIST& _List, std::size_t _nRow)
+	{
+		const domain::S_CARD* pCard = _List.Projection()->CardAt(_nRow);
+		REQUIRE(pCard != nullptr);
+		return(pCard->sId);
+	}
+
+	// 정렬이 최신순이라 행 번호와 본문 번호가 어긋난다 - 편집면 대조는 행의 본문으로 한다.
+	std::string card_body_at(const C_CARD_LIST& _List, std::size_t _nRow)
+	{
+		const domain::S_CARD* pCard = _List.Projection()->CardAt(_nRow);
+		REQUIRE(pCard != nullptr);
+		return(pCard->sBody);
+	}
+
+	// 목록 선택을 행 번호(오름차순)로 읽는다 - 선택 벡터의 순서는 계약이 아니다.
+	std::vector<std::size_t> selected_rows(const C_CARD_LIST& _List)
+	{
+		std::vector<std::size_t> Rows;
+		for (std::size_t nRow = 0; nRow < _List.RowCount(); ++nRow)
+		{
+			if (_List.IsRowSelected(nRow)) { Rows.push_back(nRow); }
+		}
+		return(Rows);
+	}
+
+	using ROWS = std::vector<std::size_t>;
+}
+
+TEST_CASE("W4 enter after a multi selection keeps only the opened card so delete trashes one card",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 원본 card_connected -> _card_connected -> reveal_card. 실측 P6: 1,3 선택·현재 1 에서
+	// Enter -> 1 만 선택, Delete 는 한 장만 지운다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(5);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(3));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(selected_rows(List) == ROWS{ 1, 3 });
+	const std::string sOpened = card_id_at(List, 1);
+	const std::string sOther = card_id_at(List, 3);
+	REQUIRE(List.Projection()->CurrentCardId() == std::optional<std::string>(sOpened));
+
+	send_key(hList, VK_RETURN);
+	REQUIRE(::GetFocus() == Page.EditorHwnd());
+	REQUIRE(selected_rows(List) == ROWS{ 1 });
+	REQUIRE(List.Projection()->CurrentCardId() == std::optional<std::string>(sOpened));
+
+	::SetFocus(hList);
+	send_key(hList, VK_DELETE);
+	REQUIRE(Fixture.CardDeleted(sOpened));
+	REQUIRE_FALSE(Fixture.CardDeleted(sOther));
+	REQUIRE(List.RowCount() == 4);
+}
+
+TEST_CASE("W4 enter on the card that is already open also collapses the selection to it",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 원본은 같은 카드 재열기에도 card_connected 를 다시 emit 한다. 실측 B2.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(5);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(3));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	send_click(hList, Fixture.RowPoint(3), MK_CONTROL);
+	send_click(hList, Fixture.RowPoint(3), MK_CONTROL);
+	REQUIRE(selected_rows(List) == ROWS{ 1, 3 });
+	const std::string sOpened = card_id_at(List, 3);
+	REQUIRE(List.Projection()->CurrentCardId() == std::optional<std::string>(sOpened));
+	REQUIRE(Page.HasSession());
+
+	send_key(hList, VK_RETURN);
+	REQUIRE(::GetFocus() == Page.EditorHwnd());
+	REQUIRE(selected_rows(List) == ROWS{ 3 });
+	REQUIRE(List.Projection()->CurrentCardId() == std::optional<std::string>(sOpened));
+}
+
+TEST_CASE("W4 context menu open collapses the selection to the menu card",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 원본의 메뉴 "편집기에서 열기" 도 card_open_requested 다. 실측 R4.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(5);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(3));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(selected_rows(List) == ROWS{ 1, 3 });
+	// 첫 항목이 "편집기에서 열기" 다.
+	List.SetContextMenuExecutor([](HMENU _hMenu, POINT) -> UINT
+		{ return(::GetMenuItemID(_hMenu, 0)); });
+
+	send_right_click(hList, Fixture.RowPoint(1));
+	pynote::harness::drain_messages();
+	REQUIRE(Page.HasSession());
+	REQUIRE(to_utf8(Fixture.EditorText()) == card_body_at(List, 1));
+	REQUIRE(selected_rows(List) == ROWS{ 1 });
+	REQUIRE(List.Projection()->CurrentCardId() == std::optional<std::string>(card_id_at(List, 1)));
+}
+
+TEST_CASE("W4 releasing a rubber band on a card opens it and leaves only that card selected",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 빈 영역에서 끈 띠를 카드 위에서 놓으면 열기다 - 원본은 띠 선택을 그 카드로 접는다. 실측 R2.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(4);
+	Page.SetMultiSelectionEnabled(true);
+	const POINT Empty = Fixture.EmptyPoint();
+
+	send_press(hList, Empty);
+	send_move(hList, Fixture.RowPoint(1));
+	REQUIRE(selected_rows(List) == ROWS{ 1, 2, 3 });
+	send_release(hList, Fixture.RowPoint(1));
+	REQUIRE(Page.HasSession());
+	REQUIRE(selected_rows(List) == ROWS{ 1 });
+}
+
+TEST_CASE("W4 clicking a partly visible card scrolls it fully into view",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 원본 reveal_card 의 scrollTo. 실측 probes/w4_agg_qt_page_selection.log C8(오프셋 0->52).
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(30);
+	const int nViewport = List.ViewportHeightDip();
+	const int nRowHeight = List.RowHeightDip();
+	REQUIRE(nRowHeight > 0);
+	// 끝 행이 걸쳐 있어야 시험이 성립한다.
+	REQUIRE(nViewport % nRowHeight > 1);
+	const std::size_t nPartial = static_cast<std::size_t>(nViewport / nRowHeight);
+	const S_DIP_RECT Row = List.RowRectDip(nPartial);
+	REQUIRE(List.ScrollOffsetDip() == 0);
+
+	send_click(hList, POINT{ Row.nLeft + Row.nWidth / 2, (Row.nTop + nViewport) / 2 });
+	REQUIRE(Page.HasSession());
+	REQUIRE(List.ScrollOffsetDip() == static_cast<int>(nPartial + 1) * nRowHeight - nViewport);
+}
+
+TEST_CASE("W4 enter after a refresh and keyboard focus opens and selects the first row",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// 실측 A1/A2: 갱신 뒤 목록에 키보드 포커스가 들어오면 선택 없이 행 0 이 현재고, Enter 가
+	// 그 행을 열며 선택한다. 편집면에 이미 그 카드가 열려 있어도 같다.
+	for (const bool bMulti : { false, true })
+	{
+		for (const std::size_t nOpenRow : { std::size_t{ 2 }, std::size_t{ 0 } })
+		{
+			INFO("multi=" << bMulti << " open row=" << nOpenRow);
+			C_PAGE_FIXTURE Fixture;
+			C_DOCUMENT_PAGE& Page = Fixture.Page();
+			C_CARD_LIST& List = Page.CardList();
+			const HWND hList = Page.CardListHwnd();
+			Fixture.CreateCards(3);
+			Page.SetMultiSelectionEnabled(bMulti);
+			send_click(hList, Fixture.RowPoint(nOpenRow));
+			REQUIRE(Page.Refresh());
+			::SetFocus(Page.EditorHwnd());
+			::SetFocus(hList);
+			REQUIRE(List.Projection()->SelectedCardIds().empty());
+			REQUIRE(::SendMessageW(hList, LB_GETCURSEL, 0, 0) == 0);
+
+			send_key(hList, VK_RETURN);
+			REQUIRE(::GetFocus() == Page.EditorHwnd());
+			REQUIRE(to_utf8(Fixture.EditorText()) == card_body_at(List, 0));
+			REQUIRE(selected_rows(List) == ROWS{ 0 });
+		}
+	}
+}
+
+TEST_CASE("W4 shift click open keeps the range selection",
+	"[W4-select][WTL-CAP-FI-061]")
+{
+	// 승인된 차이(2026-12-24 사용자 결정, C_CARD_LIST::OnLButtonUp). 원본은 Shift 범위를 누른 카드로 접는다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(5);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(0));
+
+	send_click(hList, Fixture.RowPoint(2), MK_SHIFT);
+	REQUIRE(to_utf8(Fixture.EditorText()) == card_body_at(List, 2));
+	REQUIRE(selected_rows(List) == ROWS{ 0, 1, 2 });
+	// 이미 연 카드를 다시 Shift 클릭해도 범위가 남는다.
+	send_click(hList, Fixture.RowPoint(2), MK_SHIFT);
+	REQUIRE(selected_rows(List) == ROWS{ 0, 1, 2 });
+
+	// 예외는 그 클릭에만 걸린다 - 이어지는 메뉴 열기는 다시 한 장으로 접는다.
+	List.SetContextMenuExecutor([](HMENU _hMenu, POINT) -> UINT
+		{ return(::GetMenuItemID(_hMenu, 0)); });
+	send_right_click(hList, Fixture.RowPoint(1));
+	pynote::harness::drain_messages();
+	REQUIRE(to_utf8(Fixture.EditorText()) == card_body_at(List, 1));
+	REQUIRE(selected_rows(List) == ROWS{ 1 });
+}
+
+TEST_CASE("W4 turning multi selection off and on rebases shift on the surviving card",
+	"[W4-select][WTL-CAP-FI-029]")
+{
+	// 실측 P3~P5, Q1~Q5. 두 장 이상이 한 장으로 줄면 남은 장이 앵커이자 Shift 기준이다.
+	for (const bool bToggle : { false, true })
+	{
+		INFO("off/on=" << bToggle);
+		C_PAGE_FIXTURE Fixture;
+		C_DOCUMENT_PAGE& Page = Fixture.Page();
+		C_CARD_LIST& List = Page.CardList();
+		const HWND hList = Page.CardListHwnd();
+		Fixture.CreateCards(8);
+		Page.SetMultiSelectionEnabled(true);
+		const auto toggle = [&]()
+			{
+				if (!bToggle) { return; }
+				Page.SetMultiSelectionEnabled(false);
+				Page.SetMultiSelectionEnabled(true);
+			};
+
+		// 1,3,5 를 고르고 현재가 5 - 남는 장은 현재 카드다.
+		send_click(hList, Fixture.RowPoint(1));
+		send_click(hList, Fixture.RowPoint(3), MK_CONTROL);
+		send_click(hList, Fixture.RowPoint(5), MK_CONTROL);
+		toggle();
+		send_key(hList, VK_DOWN, { VK_SHIFT });
+		REQUIRE(selected_rows(List) == (bToggle ? ROWS{ 5, 6 } : ROWS{ 1, 3, 5, 6 }));
+
+		// 1,3 을 고르고 현재가 선택을 푼 5 - 남는 장은 첫 선택이다.
+		send_click(hList, Fixture.RowPoint(1));
+		send_click(hList, Fixture.RowPoint(3), MK_CONTROL);
+		send_click(hList, Fixture.RowPoint(5), MK_CONTROL);
+		send_click(hList, Fixture.RowPoint(5), MK_CONTROL);
+		REQUIRE(selected_rows(List) == ROWS{ 1, 3 });
+		toggle();
+		send_key(hList, VK_DOWN, { VK_SHIFT });
+		REQUIRE(selected_rows(List) == (bToggle ? ROWS{ 1, 2 } : ROWS{ 1, 3, 5, 6 }));
+
+		// Shift 클릭(누름)도 같은 기준에서 뻗는다.
+		send_click(hList, Fixture.RowPoint(1));
+		send_click(hList, Fixture.RowPoint(3), MK_CONTROL);
+		send_click(hList, Fixture.RowPoint(5), MK_CONTROL);
+		toggle();
+		send_press(hList, Fixture.RowPoint(6), MK_SHIFT);
+		REQUIRE(selected_rows(List) == (bToggle ? ROWS{ 5, 6 } : ROWS{ 1, 3, 5, 6 }));
+		send_release(hList, Fixture.RowPoint(6), MK_SHIFT);
+	}
+}
+
+TEST_CASE("W4 turning multi selection off with at most one selected card leaves the shift base alone",
+	"[W4-select][WTL-CAP-FI-029]")
+{
+	// 원본 set_multi_selection_enabled(False) 는 한 장 이하면 선택 모델을 건드리지 않는다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(4);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(0));
+	// 빈 영역에서 끈 띠는 현재만 옮기고 앵커를 두므로, 한 장 선택에서 둘이 갈린다.
+	const POINT Empty = Fixture.EmptyPoint();
+	send_press(hList, Empty);
+	send_move(hList, Fixture.RowPoint(3));
+	send_release(hList, Empty);
+	REQUIRE(selected_rows(List) == ROWS{ 3 });
+	const std::optional<std::size_t> nAnchor = List.AnchorRow();
+	// 전제: 앵커가 현재 행과 달라야 "건드리지 않았다" 를 가를 수 있다.
+	REQUIRE(nAnchor.has_value());
+	REQUIRE(*nAnchor != 3);
+
+	Page.SetMultiSelectionEnabled(false);
+	REQUIRE(List.AnchorRow() == nAnchor);
 }
 
 // ---------------------------------------------------------------------------

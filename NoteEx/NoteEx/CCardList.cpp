@@ -1772,6 +1772,13 @@ std::optional<std::size_t> C_CARD_LIST::AnchorRow() const
 	return(m_pProjection->RowForCard(*m_sAnchorCardId));
 }
 
+void C_CARD_LIST::AnchorOnCurrent()
+{
+	if (!m_pProjection) { return; }
+	this->set_anchor_(this->current_row_());
+	m_ShiftBase = m_pProjection->SelectedCardIds();
+}
+
 void C_CARD_LIST::set_anchor_(std::optional<std::size_t> _nRow)
 {
 	m_sAnchorCardId.reset();
@@ -2386,6 +2393,7 @@ void C_CARD_LIST::show_context_menu_(POINT _ClientDip, POINT _Screen)
 	{
 	case CARD_MENU_OPEN:
 		// 여는 카드는 선택 전체가 아니라 누른 카드 한 장이다.
+		m_bOpenKeepsSelection = false;
 		if (m_OpenCard) { m_OpenCard(sCardId); }
 		break;
 	case CARD_MENU_COPY:
@@ -2998,6 +3006,10 @@ LRESULT C_CARD_LIST::OnLButtonUp(UINT, WPARAM _wParam, LPARAM _lParam, BOOL&)
 	if (bEmptyAreaClicked && m_EmptyAreaClick) { m_EmptyAreaClick(); }
 	if (bDragConsumed || !pCard || bCtrl) { return(0); }
 	// 여는 카드는 press 한 행이 아니라 release 지점의 행이다(M15/M20).
+	// 승인된 차이(2026-12-24 사용자 결정): Shift 를 쥔 클릭은 열기 뒤에 선택을 다시 잡지 않아
+	// 범위가 남는다. 원본은 reveal_card 가 눌린 Shift 를 읽어 Shift 범위만 누른 카드로 접고
+	// Ctrl 로 고른 카드는 남긴다.
+	m_bOpenKeepsSelection = bShift;
 	if (m_OpenCard) { m_OpenCard(sCardId); }
 	return(0);
 }

@@ -263,8 +263,9 @@ struct C_DOCUMENT_PAGE::S_STATE
 			[&_sCardId](const app::S_DRAFT_RECOVERY_CANDIDATE& _Candidate) { return(_Candidate.Draft.sCardId == _sCardId); }));
 	}
 
-	// _bReveal=false 는 원본 card_open_requested -> _open_card 경로다(선택을 다시 잡지 않는다).
-	// 앱 주도 open_card/reveal_card 는 true 로 부른다.
+	// 원본은 성공한 열기마다 card_connected -> _card_connected -> reveal_card 가 돌아, 연 카드
+	// 한 장만 현재·선택으로 남기고 화면에 들인다. _bReveal=false 는 그 예외다 - Shift 를 쥔
+	// 클릭의 열기(C_CARD_LIST::OpenKeepsSelection)만 넘긴다.
 	bool open_card(const std::string& _sCardId, bool _bReplaceEditor, bool _bReveal = true)
 	{
 		// 같은 카드를 다시 여는 것도 "열기" 다 - 원본은 이 경우에도 card_connected 를 다시 emit 해
@@ -273,6 +274,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 여기서 직접 부른다(spec §3.4.4).
 		if (sDraftId && sCurrentCardId == _sCardId)
 		{
+			if (_bReveal) { this->select_current_card_(); }
 			CardList.CancelPendingBrowse();
 			::SetFocus(hEditor);
 			return(true);
@@ -291,8 +293,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 새로 만들어진 카드는 이 갱신 뒤에야 프로젝션에 들어온다 - 선택은 그 다음이다.
 		// 원본의 열기는 모델을 리셋하지 않는다.
 		this->refresh_cards(false);
-		// 마우스 press·Enter 는 이미 현재 카드를 잡아 두었다 - 여기서 다시 선택하면 방금 만든
-		// 다중 선택이 한 장으로 접힌다(오라클 M5/M10 이 열기 뒤에도 선택을 유지한다).
+		// 원본 reveal_card: press·Enter 가 현재를 먼저 잡았어도 다중 선택을 접고 행을 화면에 들인다.
 		if (_bReveal) { this->select_current_card_(); }
 		// 원본은 성공한 열기의 끝에서 잔여 각이 0 이 된다 - card_connected -> _card_connected ->
 		// reveal_card -> cancel_pending_browse 사슬이다(card_editor.py:247, document_page.py:887~892).
@@ -522,9 +523,9 @@ bool C_DOCUMENT_PAGE::Init(
 		return(false);
 	}
 	State.CardList.SetActivateHandler([&State]() { State.pOwner->OpenSelectedCard(); });
-	// 원본 card_open_requested -> _open_card: 신호 경로는 선택을 다시 잡지 않는다.
+	// 원본 card_open_requested -> _open_card. 클릭·메뉴 열기도 연 카드를 다시 선택해 보인다.
 	State.CardList.SetOpenCardHandler([&State](const std::string& _sCardId)
-		{ State.open_card(_sCardId, true, false); });
+		{ State.open_card(_sCardId, true, !State.CardList.OpenKeepsSelection()); });
 	State.CardList.SetEmptyAreaClickHandler([&State]() { State.pOwner->OnEmptyAreaClicked(); });
 	State.CardList.SetDeleteHandler([&State](std::vector<std::string> _CardIds)
 		{ State.pOwner->DeleteCards(_CardIds); });
@@ -533,7 +534,7 @@ bool C_DOCUMENT_PAGE::Init(
 		{
 			// 성공하면 편집면이 가져간 포커스를 목록으로 되돌린다 - 그러지 않으면 이어지는
 			// 방향키 탐색이 편집기 커서 이동으로 새어 나간다.
-			if (State.open_card(_sCardId, true, false))
+			if (State.open_card(_sCardId, true))
 			{
 				::SetFocus(State.CardList.m_hWnd);
 				return(true);
@@ -970,7 +971,10 @@ void C_DOCUMENT_PAGE::SetMultiSelectionEnabled(bool _bEnabled)
 	m_pState->bMultiSelectionEnabled = _bEnabled;
 	if (!m_pState->Projection) { return; }
 	// 끌 때의 축소(현재가 선택돼 있으면 현재, 아니면 첫 선택)는 core 규칙이다(W2-0024/0025/0027).
+	const bool bCollapses = !_bEnabled && m_pState->Projection->SelectedCardIds().size() > 1;
 	m_pState->Projection->SetMultiSelectionEnabled(_bEnabled);
+	// 여러 장이 한 장으로 줄면 옛 Shift 기준을 버린다. 0·1장이면 기준을 건드리지 않는다.
+	if (bCollapses) { m_pState->CardList.AnchorOnCurrent(); }
 	// 행을 잃은 앵커 정리와 다시 그리기를 함께 돈다.
 	m_pState->CardList.OnProjectionChanged();
 }
@@ -1146,8 +1150,8 @@ bool C_DOCUMENT_PAGE::OpenSelectedCard()
 	if (!sCurrent || !m_pState->Projection->RowForCard(*sCurrent)) { return(false); }
 	// open_card 가 프로젝션의 현재 카드 문자열을 다시 쓰므로 참조로 넘기지 않는다.
 	const std::string sCardId = *sCurrent;
-	// 원본 Enter 도 card_open_requested 를 거치므로 선택을 다시 잡지 않는다(K4 는 선택을 유지한다).
-	return(m_pState->open_card(sCardId, true, false));
+	// 원본 Enter 도 card_open_requested -> reveal_card 를 거쳐 현재 카드 한 장만 남는다.
+	return(m_pState->open_card(sCardId, true));
 }
 
 bool C_DOCUMENT_PAGE::Save()
