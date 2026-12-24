@@ -340,6 +340,8 @@ public:
 	bool OpenKeepsSelection() const noexcept { return(m_bOpenKeepsSelection); }
 	void SetEmptyAreaClickHandler(EmptyAreaClickHandler _Handler);
 	void SetDeleteHandler(DeleteHandler _Handler);
+	// 컨텍스트 메뉴 "파일로 내보내기". 받는 값은 메뉴를 만들 때의 선택이다(삭제와 같다).
+	void SetExportHandler(DeleteHandler _Handler) { m_Export = std::move(_Handler); }
 	void SetBrowseCardHandler(BrowseCardHandler _Handler);
 	void SetEditorCardProvider(EditorCardProvider _Provider);
 	void SetDragRunner(DragRunner _Runner);
@@ -613,6 +615,7 @@ private:
 	OpenCardHandler m_OpenCard;
 	EmptyAreaClickHandler m_EmptyAreaClick;
 	DeleteHandler m_Delete;
+	DeleteHandler m_Export;
 	d2d::C_D2D_DEVICE* m_pDevice{ nullptr };
 	d2d::C_D2D_BRUSH_CACHE* m_pBrushCache{ nullptr };
 	d2d::C_D2D_TEXT* m_pText{ nullptr };

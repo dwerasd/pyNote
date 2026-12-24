@@ -276,6 +276,22 @@ namespace pynote::harness
 			return(OnAskRecovery ? OnAskRecovery(_Candidate, _eContext)
 				: core::application::E_DRAFT_DISPOSITION::Later);
 		};
+		Services.PickFile = [this](HWND, const S_FILE_PICK& _Request)
+		{
+			FilePicks.push_back(_Request);
+			std::optional<S_PICKED_FILE> Answer;
+			if (!FileAnswers.empty())
+			{
+				Answer = FileAnswers.front();
+				FileAnswers.erase(FileAnswers.begin());
+			}
+			return(Answer);
+		};
+		Services.PickExportNewline = [this](HWND)
+		{
+			++nNewlineAsks;
+			return(NewlineAnswer);
+		};
 		return(Services);
 	}
 

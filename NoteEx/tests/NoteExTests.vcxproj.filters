@@ -492,6 +492,12 @@
 	<ClCompile Include="harness\src\w5_app_command_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="..\NoteEx\CMainFileMenu.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w7_app_file_menu_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
 	<ClCompile Include="harness\src\w6_app_recovery_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>

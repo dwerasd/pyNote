@@ -140,6 +140,12 @@ namespace pynote::harness
 		std::function<core::application::E_DRAFT_DISPOSITION(
 			const core::application::S_DRAFT_RECOVERY_CANDIDATE&,
 			C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT)> OnAskRecovery;
+		// 파일 대화상자 요청과 차례로 돌려줄 답이다. 답이 없으면 취소다.
+		std::vector<S_FILE_PICK> FilePicks;
+		std::vector<std::optional<S_PICKED_FILE>> FileAnswers;
+		// 줄바꿈 선택의 답(참 = CRLF). 비면 취소다.
+		std::optional<bool> NewlineAnswer{ false };
+		int nNewlineAsks{ 0 };
 
 	private:
 		S_APPLICATION_SERVICES services_();

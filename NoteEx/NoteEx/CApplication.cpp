@@ -221,6 +221,16 @@ S_APPLICATION_SERVICES ProductionServices()
 			nChoice == IDNO ? pynote::core::application::E_DRAFT_DISPOSITION::Discard :
 			pynote::core::application::E_DRAFT_DISPOSITION::Later);
 	};
+	Services.PickFile = [](HWND _hParent, const S_FILE_PICK& _Request)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hParent);
+		return(PickFileWithSystemDialog(_hParent, _Request));
+	};
+	Services.PickExportNewline = [](HWND _hParent)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hParent);
+		return(PickNewlineWithDialog(_hParent));
+	};
 	return(Services);
 }
 
@@ -287,6 +297,8 @@ struct CApplication::S_STATE : CMessageFilter
 	std::map<pynote::core::application::WINDOW_TOKEN, std::shared_ptr<C_MAIN>> Windows;
 	std::vector<pynote::core::application::WINDOW_TOKEN> PendingRetirements;
 	std::optional<pynote::shell::S_DATA_POLICY> DataPolicy;
+	// 열려 있는 DB 의 절대 경로(안내 문구·백업 기본 이름).
+	std::wstring sDatabaseFile;
 	std::unique_ptr<pynote::core::storage::C_AUTOMATIC_BACKUP_MANAGER> BackupManager;
 	std::unique_ptr<pynote::core::storage::C_PERIODIC_QUICK_CHECK> QuickCheck;
 	pynote::shell::C_DOCUMENT_CHANGE_BUS ChangeBus;
@@ -485,6 +497,7 @@ struct CApplication::S_STATE : CMessageFilter
 		const std::string sDatabasePath = utf8(Absolute.native());
 		const std::string sParentPath = utf8(Absolute.parent_path().native());
 		if (sDatabasePath.empty() || sParentPath.empty() || !FileSystem.CreateDirectories(sParentPath)) { return(false); }
+		sDatabaseFile = Absolute.native();
 
 		const bool bHadDatabase = FileSystem.IsRegularFile(sDatabasePath) &&
 			std::filesystem::file_size(Absolute, Error) > 0 && !Error;
@@ -1416,6 +1429,8 @@ std::vector<C_MAIN*> CApplication::Windows() const
 }
 
 bool CApplication::MaintenanceTimerActive() const noexcept { return(m_pState->bMaintenanceTimerActive); }
+
+const std::wstring& CApplication::DatabasePath() const noexcept { return(m_pState->sDatabaseFile); }
 
 bool CApplication::CreateMainWindow(const std::optional<std::string>& _sInitialDocumentId)
 {

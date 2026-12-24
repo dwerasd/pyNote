@@ -303,7 +303,7 @@ TEST_CASE("PLAN-W3-0026 runtime menu accelerators and modeless search are wired"
 	REQUIRE(menu_contains(hMenu, IDM_SAVE_CARD, &bEnabled)); REQUIRE(bEnabled);
 	REQUIRE(menu_contains(hMenu, IDM_FOCUS_MODE, &bEnabled)); REQUIRE(bEnabled);
 	REQUIRE(menu_contains(hMenu, IDM_IMPORT_TEXT, &bEnabled)); REQUIRE(bEnabled);
-	REQUIRE(menu_contains(hMenu, IDM_CREATE_BACKUP, &bEnabled)); REQUIRE_FALSE(bEnabled);
+	REQUIRE(menu_contains(hMenu, IDM_CREATE_BACKUP, &bEnabled)); REQUIRE(bEnabled);
 	const auto Table = shell::RuntimeAccelerators();
 	REQUIRE(Table.size() == 11);
 	REQUIRE(Table[0].cmd == IDM_NEW_WINDOW);

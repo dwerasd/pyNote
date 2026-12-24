@@ -305,6 +305,7 @@
     <ClCompile Include="CEditorDropTarget.cpp" />
 	<ClCompile Include="CFindBar.cpp" />
 	<ClCompile Include="CTextEditorCommands.cpp" />
+	<ClCompile Include="CMainFileMenu.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="NoteEx.rc" />

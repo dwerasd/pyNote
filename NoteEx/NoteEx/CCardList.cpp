@@ -2401,8 +2401,7 @@ void C_CARD_LIST::show_context_menu_(POINT _ClientDip, POINT _Screen)
 		this->copy_body_to_clipboard_(sBody);
 		break;
 	case CARD_MENU_EXPORT:
-		// CEILING: 파일로 내보내기 항목은 활성이되 미배선 - 실행(저장 대화상자·순서·UTF-8
-		// 출력)은 W7 CAP-FI-067 이다.
+		if (m_Export) { m_Export(Selected); }
 		break;
 	case CARD_MENU_DELETE:
 		if (m_Delete) { m_Delete(Selected); }

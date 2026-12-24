@@ -51,10 +51,10 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+O") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_STRING, IDM_IMPORT_TEXT, L"파일 가져오기…") ||
-		!append(hFile, MF_GRAYED, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…\tCtrl+Shift+E") ||
+		!append(hFile, MF_STRING, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
-		!append(hFile, MF_GRAYED, IDM_CREATE_BACKUP, L"DB 백업 만들기…\tCtrl+Alt+B") ||
-		!append(hFile, MF_GRAYED, IDM_RESTORE_BACKUP, L"DB 백업을 파일로 복원…\tCtrl+Alt+R") ||
+		!append(hFile, MF_STRING, IDM_CREATE_BACKUP, L"DB 백업 만들기…") ||
+		!append(hFile, MF_STRING, IDM_RESTORE_BACKUP, L"DB 백업을 파일로 복원…") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_STRING, IDM_EXIT, L"끝내기") ||
 		!append(hEdit, MF_STRING, IDM_SAVE_CARD, L"저장\tCtrl+S") ||
@@ -71,9 +71,9 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		// 원본 액션에 단축키가 없으므로 액셀러레이터 표(11개)도 그대로다.
 		!append(hView, MF_STRING | MF_UNCHECKED, IDM_MULTI_SELECTION, L"카드 다중 선택") ||
 		!append(hView, MF_STRING | MF_UNCHECKED, IDM_FOCUS_MODE, L"집중 모드\tF11") ||
-		!append(hHelp, MF_GRAYED, IDM_FIRST_RUN_GUIDE, L"처음 사용 안내") ||
-		!append(hHelp, MF_GRAYED, IDM_DATA_LOCATION, L"데이터 위치 표시") ||
-		!append(hHelp, MF_GRAYED, IDM_LICENSES, L"오픈소스 라이선스") ||
+		!append(hHelp, MF_STRING, IDM_FIRST_RUN_GUIDE, L"처음 사용 안내") ||
+		!append(hHelp, MF_STRING, IDM_DATA_LOCATION, L"데이터 위치 표시") ||
+		!append(hHelp, MF_STRING, IDM_LICENSES, L"오픈소스 라이선스") ||
 		!append(hHelp, MF_STRING, IDM_ABOUT, L"NoteEx 정보") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hWindow), L"창") ||
 		!append(hRoot, MF_POPUP, reinterpret_cast<UINT_PTR>(hView), L"보기") ||

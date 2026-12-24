@@ -161,6 +161,9 @@
 	<ClCompile Include="CTextEditorCommands.cpp">
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
+	<ClCompile Include="CMainFileMenu.cpp">
+	  <Filter>소스 파일</Filter>
+	</ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="NoteEx.rc">

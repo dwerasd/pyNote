@@ -52,6 +52,27 @@ namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 class C_MAIN;
 class C_SEARCH_DIALOG;
 
+// 파일 대화상자 한 번의 요청이다(원본 QFileDialog.getSaveFileName · getOpenFileName).
+struct S_FILE_PICK
+{
+	bool bSave{ true };
+	std::wstring sTitle;
+	// 미리 채울 파일 이름이나 전체 경로. 비면 빈 칸이다.
+	std::wstring sInitialPath;
+	// {이름, 패턴} 쌍. 첫 항목이 기본 선택이다.
+	std::vector<std::pair<std::wstring, std::wstring>> Filters;
+};
+
+struct S_PICKED_FILE
+{
+	std::wstring sPath;
+	std::size_t nFilter{ 0 };
+};
+
+std::optional<S_PICKED_FILE> PickFileWithSystemDialog(HWND _hOwner, const S_FILE_PICK& _Request);
+// 원본 QInputDialog.getItem("줄바꿈 형식"). 값은 CRLF 를 골랐는지이고 취소면 비어 있다.
+std::optional<bool> PickNewlineWithDialog(HWND _hOwner);
+
 // 앱 객체가 프로세스 밖(모달 대화상자·전경 창·레지스트리)에 닿는 자리를 한곳에 모은 주입
 // 지점이다. 제품은 ProductionServices() 를 쓰고 시험은 자기 값을 만들어 준다. 비어 있는
 // 함수는 아무 일도 하지 않는다 - 시험이 하나를 빠뜨려도 진짜 대화상자가 열리지 않는다.
@@ -60,7 +81,7 @@ struct S_APPLICATION_SERVICES
 	// 장치 설정이 한 번 이관해 오는 레지스트리 뿌리(HKCU 아래). 비면 초기화가 실패한다.
 	std::wstring sSettingsRegistryRoot;
 	int nShowCommand{ SW_SHOWNORMAL };
-	// 안내 한 장. 마지막 인자는 MB_ICONWARNING 또는 MB_ICONERROR 다.
+	// 안내 한 장. 마지막 인자는 MB_ICONINFORMATION · MB_ICONWARNING · MB_ICONERROR 다.
 	std::function<void(HWND _hParent, const std::wstring& _sTitle, const std::wstring& _sText,
 		UINT _nIcon)> ShowMessage;
 	std::function<void(HWND _hWindow)> BringToFront;
@@ -83,6 +104,9 @@ struct S_APPLICATION_SERVICES
 	std::function<std::optional<std::wstring>(HWND _hOwner)> PickImportFile;
 	// 남은 recovery draft 의 처분(복구/버리기/나중에)을 묻는다. 비면 묻지 않고 초안을 그대로 둔다.
 	C_DOCUMENT_PAGE::RecoveryPrompt AskRecovery;
+	// 파일 메뉴의 내보내기·백업·복원이 쓰는 대화상자다. 비면 아무것도 하지 않는다.
+	std::function<std::optional<S_PICKED_FILE>(HWND _hParent, const S_FILE_PICK& _Request)> PickFile;
+	std::function<std::optional<bool>(HWND _hParent)> PickExportNewline;
 };
 
 S_APPLICATION_SERVICES ProductionServices();
@@ -283,6 +307,7 @@ public:
 	// 원본 WindowManager.windows - 살아 있는 창을 생성 순서대로 돌려준다.
 	std::vector<C_MAIN*> Windows() const;
 	bool MaintenanceTimerActive() const noexcept;
+	const std::wstring& DatabasePath() const noexcept;
 
 	// 원본 create_window(app.py:556~577). 지정 문서를 열 수 없으면 기본 채움으로 되돌린다.
 	bool CreateMainWindow(const std::optional<std::string>& _sInitialDocumentId = std::nullopt);

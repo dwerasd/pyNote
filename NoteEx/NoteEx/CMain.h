@@ -94,6 +94,14 @@ private:
 	// 마지막으로 상태 바에 쓴 저장 상태 문안이다.
 	std::wstring m_sShownSaveState;
 
+	// 첫 실행 안내 띠(원본 first_run_banner). 원본처럼 창을 닫을 때까지 남는다.
+	HWND m_hNotice{ nullptr };
+	CFont m_NoticeFont;
+	void show_first_run_(bool _bForce);
+	// 띠를 _Client 위쪽에 놓고 차지한 높이를 돌려준다. 띠가 없으면 0 이다.
+	int layout_notice_(const RECT& _Client);
+	void export_cards_(const std::vector<std::string>& _CardIds);
+
 	std::wstring save_state_text_() const;
 	void refresh_save_state_();
 	void protect_on_deactivate_();
@@ -154,6 +162,7 @@ public:
 	C_DOCUMENT_PAGE& DocumentPage() noexcept { return(m_DocumentPage); }
 	const C_DOCUMENT_PAGE& DocumentPage() const noexcept { return(m_DocumentPage); }
 	HWND StatusHwnd() const noexcept { return(m_hStatus); }
+	HWND NoticeHwnd() const noexcept { return(m_hNotice); }
 	// 소유 문서는 제자리 전환과 외부 소멸 뒤 재채움으로 바뀐다.
 	const std::optional<std::string>& DocumentId() const noexcept { return(m_sDocumentId); }
 	HMENU RuntimeMenu() const noexcept { return(m_hRuntimeMenu); }
@@ -190,6 +199,13 @@ public:
 		COMMAND_ID_HANDLER(IDM_FOCUS_MODE, OnFocusMode)
 		COMMAND_ID_HANDLER(IDM_EXIT, OnMenuExit)
 		COMMAND_ID_HANDLER(IDM_ABOUT, OnMenuAbout)
+		COMMAND_ID_HANDLER(IDM_EXPORT_TEXT, OnExportText)
+		COMMAND_ID_HANDLER(IDM_CREATE_BACKUP, OnCreateBackup)
+		COMMAND_ID_HANDLER(IDM_RESTORE_BACKUP, OnRestoreBackup)
+		COMMAND_ID_HANDLER(IDM_FIRST_RUN_GUIDE, OnFirstRunGuide)
+		COMMAND_ID_HANDLER(IDM_DATA_LOCATION, OnDataLocation)
+		COMMAND_ID_HANDLER(IDM_LICENSES, OnLicenses)
+		MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnNoticeColor)
 		CHAIN_MSG_MAP(CFrameWindowImpl<C_MAIN>)
 	END_MSG_MAP()
 
@@ -221,4 +237,12 @@ public:
 	LRESULT OnFocusMode(WORD, WORD, HWND, BOOL&);
 	LRESULT OnMenuExit(WORD, WORD, HWND, BOOL&);
 	LRESULT OnMenuAbout(WORD, WORD, HWND, BOOL&);
+	// 아래 여섯과 띠 색은 CMainFileMenu.cpp 에 있다.
+	LRESULT OnExportText(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCreateBackup(WORD, WORD, HWND, BOOL&);
+	LRESULT OnRestoreBackup(WORD, WORD, HWND, BOOL&);
+	LRESULT OnFirstRunGuide(WORD, WORD, HWND, BOOL&);
+	LRESULT OnDataLocation(WORD, WORD, HWND, BOOL&);
+	LRESULT OnLicenses(WORD, WORD, HWND, BOOL&);
+	LRESULT OnNoticeColor(UINT, WPARAM _wParam, LPARAM _lParam, BOOL& _bHandled);
 };

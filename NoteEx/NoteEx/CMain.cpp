@@ -161,6 +161,7 @@ void C_MAIN::layout_children()
 		::GetWindowRect(m_hStatus, &Status);
 		Client.bottom -= Status.bottom - Status.top;
 	}
+	Client.top += this->layout_notice_(Client);
 	m_Splitter.MoveWindow(&Client, TRUE);
 	m_DocumentPage.Layout();
 	if (m_bD2DReady && m_EditorPane.IsWindow())
@@ -432,6 +433,9 @@ bool C_MAIN::open_page_()
 	// 이력 화면의 복구 확인 상자와 실패 알림.
 	m_DocumentPage.SetHistoryBoxes(
 		m_pApplication->Services().AskHistoryRestore, m_pApplication->Services().ShowHistoryFailure);
+	// 카드 메뉴 "파일로 내보내기"(원본 cards_export_requested).
+	m_DocumentPage.CardList().SetExportHandler([this](const std::vector<std::string>& _CardIds)
+		{ this->export_cards_(_CardIds); });
 	return(true);
 }
 
@@ -706,6 +710,8 @@ LRESULT C_MAIN::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	this->update_status_();
 	this->layout_children();
 	if (m_mainTarget.Initialize(&m_pApplication->D2DDevice(), m_EditorPane)) { m_bD2DReady = true; }
+	// 원본은 창마다 생성 끝에 부른다 - 설정을 처음 본 창 하나만 띠를 띄운다.
+	this->show_first_run_(false);
 	_bHandled = FALSE;
 	return(0);
 }
@@ -810,6 +816,15 @@ LRESULT C_MAIN::OnPaint(UINT, WPARAM, LPARAM, BOOL&)
 	RECT Client{};
 	this->GetClientRect(&Client);
 	Dc.FillSolidRect(&Client, ::GetSysColor(COLOR_WINDOW));
+	// 안내 띠의 안쪽 여백(원본 padding 8px)은 창이 칠한다.
+	if (m_hNotice && m_Splitter.IsWindow())
+	{
+		RECT Panes{};
+		m_Splitter.GetWindowRect(&Panes);
+		::MapWindowPoints(nullptr, this->m_hWnd, reinterpret_cast<POINT*>(&Panes), 2);
+		Client.bottom = Panes.top;
+		Dc.FillSolidRect(&Client, ::GetSysColor(COLOR_BTNFACE));
+	}
 	return(0);
 }
 
