@@ -30,6 +30,7 @@
 #include <D2DWrapp/D2DDevice.h>
 #include <D2DWrapp/D2DText.h>
 
+#include <commdlg.h>
 #include <sqlite3/sqlite3.h>
 
 #include <algorithm>
@@ -147,6 +148,27 @@ namespace
 			_eLevel == pynote::core::application::E_IMPORT_LOG_LEVEL::Warning ? L"warning" : L"error",
 			error_text(_sMessage).c_str());
 	}
+
+	// 원본 QFileDialog 의 제목·필터·기본 이름이다. 확장자는 강제하지 않는다.
+	std::optional<std::wstring> pick_file_path(HWND _hParent, bool _bSave, const std::wstring& _sDefaultName)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hParent);
+		std::vector<wchar_t> Buffer(32768, L'\0');
+		_sDefaultName.copy(Buffer.data(), Buffer.size() - 1);
+		OPENFILENAMEW Dialog{};
+		Dialog.lStructSize = sizeof(Dialog);
+		Dialog.hwndOwner = ::GetAncestor(_hParent, GA_ROOT);
+		Dialog.lpstrFile = Buffer.data();
+		Dialog.nMaxFile = static_cast<DWORD>(Buffer.size());
+		Dialog.lpstrTitle = _bSave ? L"다른 이름으로 저장" : L"파일 열기";
+		Dialog.lpstrFilter = _bSave ?
+			L"모든 파일 (*)\0*.*\0텍스트 (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0JSON (*.json)\0*.json\0" :
+			L"텍스트 (*.txt *.md *.json *.log *.ini *.csv)\0*.txt;*.md;*.json;*.log;*.ini;*.csv\0모든 파일 (*)\0*.*\0";
+		Dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_HIDEREADONLY |
+			(_bSave ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST);
+		if (!(_bSave ? ::GetSaveFileNameW(&Dialog) : ::GetOpenFileNameW(&Dialog))) { return(std::nullopt); }
+		return(std::wstring(Buffer.data()));
+	}
 }
 
 S_APPLICATION_SERVICES ProductionServices()
@@ -241,6 +263,40 @@ S_APPLICATION_SERVICES ProductionServices()
 	{
 		const C_THREAD_MODAL_GUARD Guard(_hParent);
 		return(PickNewlineWithDialog(_hParent));
+	};
+	Services.PickOpenPath = [](HWND _hParent) { return(pick_file_path(_hParent, false, std::wstring{})); };
+	Services.FilePrompts.PickSavePath = [](HWND _hParent, const std::wstring& _sDefaultName)
+	{
+		return(pick_file_path(_hParent, true, _sDefaultName));
+	};
+	// CEILING: 원본의 단추 라벨은 comctl32 v6 TaskDialog 가 있어야 한다 - 단추와 뜻의 짝을 본문에 적는다.
+	// 기본 단추는 원본처럼 파일과 카드를 바꾸지 않는 쪽이다.
+	Services.FilePrompts.AskExternalChange = [](HWND _hEditor, const std::wstring& _sName)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hEditor);
+		const std::wstring sText = _sName + L" 파일이 마지막 저장 뒤에 바뀌었습니다.\n"
+			L"덮어쓰면 외부에서 바뀐 내용이 사라집니다.\n\n"
+			L"예: 덮어쓰기 / 아니요: 파일에서 다시 읽기 / 취소: 취소";
+		const int nChoice = ::MessageBoxW(_hEditor, sText.c_str(), L"파일이 외부에서 변경됨",
+			MB_YESNOCANCEL | MB_DEFBUTTON3 | MB_ICONWARNING);
+		return(nChoice == IDYES ? C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Overwrite :
+			nChoice == IDNO ? C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Reload : C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Cancel);
+	};
+	Services.FilePrompts.AskReloadChanged = [](HWND _hEditor, const std::wstring& _sName)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hEditor);
+		const std::wstring sText = _sName + L" 파일이 카드 내용과 다릅니다.\n\n"
+			L"확인: 파일에서 다시 읽기 / 취소: 카드 내용 유지";
+		return(::MessageBoxW(_hEditor, sText.c_str(), L"파일이 외부에서 변경됨",
+			MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING) == IDOK);
+	};
+	Services.FilePrompts.AskCopyImport = [](HWND _hEditor, const std::wstring& _sName)
+	{
+		const C_THREAD_MODAL_GUARD Guard(_hEditor);
+		const std::wstring sText = _sName + L" 파일은 텍스트로 해석되지 않아 편집 결과를 되쓸 수 없습니다.\n"
+			L"사본으로만 가져오시겠습니까?\n\n확인: 사본 가져오기 / 취소: 취소";
+		return(::MessageBoxW(_hEditor, sText.c_str(), L"결속할 수 없는 파일",
+			MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING) == IDOK);
 	};
 	return(Services);
 }

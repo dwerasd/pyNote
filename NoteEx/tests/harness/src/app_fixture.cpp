@@ -307,6 +307,28 @@ namespace pynote::harness
 		{
 			Messages.push_back({ _hParent, _sTitle, _sText, 0U });
 		};
+		Services.PickOpenPath = [this](HWND) { ++nOpenPicks; return(OpenPick); };
+		Services.FilePrompts.PickSavePath = [this](HWND, const std::wstring& _sDefaultName)
+		{
+			++nSavePicks;
+			sSaveDefaultName = _sDefaultName;
+			return(SavePick);
+		};
+		Services.FilePrompts.AskExternalChange = [this](HWND, const std::wstring&)
+		{
+			++nExternalAsks;
+			return(ExternalChoice);
+		};
+		Services.FilePrompts.AskReloadChanged = [this](HWND, const std::wstring&)
+		{
+			++nReloadAsks;
+			return(bReloadChanged);
+		};
+		Services.FilePrompts.AskCopyImport = [this](HWND, const std::wstring&)
+		{
+			++nCopyAsks;
+			return(bCopyImport);
+		};
 		return(Services);
 	}
 

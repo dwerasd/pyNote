@@ -315,7 +315,9 @@ TEST_CASE("PLAN-W3-0026 runtime menu accelerators and modeless search are wired"
 		}
 		return(nCommand);
 	};
-	REQUIRE(Table.size() == 16);
+	REQUIRE(Table.size() == 18);
+	REQUIRE(assigned(FCONTROL, 'O') == IDM_OPEN_FILE);
+	REQUIRE(assigned(FCONTROL | FSHIFT, 'S') == IDM_SAVE_CARD_AS);
 	REQUIRE(Table[0].cmd == IDM_NEW_WINDOW);
 	REQUIRE(Table[2].cmd == IDM_GLOBAL_SEARCH);
 	REQUIRE(Table[3].cmd == IDM_SAVE_CARD);

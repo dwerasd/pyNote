@@ -7,6 +7,7 @@
 #include "CTextEditor.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/platform/win32_device_settings.h"
+#include "pynote/platform/win32_file_binding_support.h"
 
 #include <algorithm>
 #include <CommCtrl.h>
@@ -279,6 +280,12 @@ void C_MAIN::update_title_()
 		if (sTitle) { sDocumentTitle = wide(*sTitle); }
 	}
 	m_sTitle = pynote::shell::ComposeWindowTitle(sDocumentTitle);
+	// 원본 _refresh_window_title: 결속 카드를 열어 두면 파일 이름이 앞에 선다.
+	if (sDocumentTitle)
+	{
+		const std::wstring sFile = m_DocumentPage.BoundFileName();
+		if (!sFile.empty()) { m_sTitle = sFile + L" — " + m_sTitle; }
+	}
 	if (::IsWindow(this->m_hWnd)) { this->SetWindowText(m_sTitle.c_str()); }
 }
 
@@ -324,6 +331,8 @@ std::wstring C_MAIN::save_state_text_() const
 			return(m_DraftNotice->sText);
 		}
 	}
+	// 결속 파일의 상태 문구(쓰기 실패 등). 편집기 바닥 라벨이 없는 창이라 상태 바가 보인다.
+	if (const std::wstring& sFile = m_DocumentPage.FileStatusText(); !sFile.empty()) { return(sFile); }
 	return(pynote::shell::ComposeSaveStateText(bSession, bDirty, bCardFailed));
 }
 
@@ -452,6 +461,21 @@ bool C_MAIN::open_page_()
 	// 카드 메뉴 "파일로 내보내기"(원본 cards_export_requested).
 	m_DocumentPage.CardList().SetExportHandler([this](const std::vector<std::string>& _CardIds)
 		{ this->export_cards_(_CardIds); });
+	// 파일 결속 대화상자와 결속 상태 통지.
+	{
+		C_DOCUMENT_PAGE::S_FILE_PROMPTS Prompts = m_pApplication->Services().FilePrompts;
+		const auto Show = m_pApplication->Services().ShowMessage;
+		Prompts.ReportError = [Show](HWND _hOwner, const std::wstring& _sTitle, const std::wstring& _sText)
+			{
+				if (Show) { Show(_hOwner, _sTitle, _sText, MB_ICONERROR); }
+			};
+		m_DocumentPage.SetFilePrompts(std::move(Prompts));
+		m_DocumentPage.SetFileStateNotifier([this]()
+			{
+				this->update_title_();
+				this->refresh_save_state_();
+			});
+	}
 	return(true);
 }
 
@@ -893,9 +917,72 @@ LRESULT C_MAIN::OnImportText(WORD, WORD, HWND, BOOL&)
 
 LRESULT C_MAIN::OnSaveCard(WORD, WORD, HWND, BOOL&)
 {
-	m_DocumentPage.Save();
+	m_DocumentPage.Save(true);
 	// 실패한 저장은 발행이 없으므로 여기서 문안을 맞춘다.
 	this->refresh_save_state_();
+	return(0);
+}
+
+// 원본 _open_file(main_window.py).
+LRESULT C_MAIN::OnOpenFile(WORD, WORD, HWND, BOOL&)
+{
+	if (!m_pApplication) { return(0); }
+	const S_APPLICATION_SERVICES& Services = m_pApplication->Services();
+	if (!m_sDocumentId)
+	{
+		if (Services.ShowMessage) { Services.ShowMessage(this->m_hWnd, L"파일 열기", L"활성 문서가 없습니다.", MB_ICONWARNING); }
+		return(0);
+	}
+	if (!Services.PickOpenPath) { return(0); }
+	const std::optional<std::wstring> sPath = Services.PickOpenPath(this->m_hWnd);
+	if (sPath) { this->OpenFilePath(*sPath); }
+	return(0);
+}
+
+bool C_MAIN::OpenFilePath(const std::wstring& _sPath)
+{
+	if (m_bCleaned || !m_pApplication || !m_sDocumentId || _sPath.empty()) { return(false); }
+	const int nSize = ::WideCharToMultiByte(CP_UTF8, 0, _sPath.data(), static_cast<int>(_sPath.size()),
+		nullptr, 0, nullptr, nullptr);
+	std::string sUtf8(static_cast<std::size_t>((std::max)(0, nSize)), '\0');
+	::WideCharToMultiByte(CP_UTF8, 0, _sPath.data(), static_cast<int>(_sPath.size()),
+		sUtf8.data(), nSize, nullptr, nullptr);
+	std::string sResolved;
+	std::string sPathKey;
+	if (!pynote::platform::ResolveBindingPath(sUtf8, &sResolved, &sPathKey)) { return(false); }
+	auto& Repositories = m_pApplication->Repositories();
+	pynote::core::domain::S_FILE_BINDING Binding;
+	const auto eFound = Repositories.FindActiveBindingByPath(sPathKey, &Binding);
+	if (eFound == pynote::core::storage::E_REPO_RESULT::Ok)
+	{
+		// 이미 결속된 카드는 새로 만들지 않고 소유 문서에서 연다(원본 _open_bound_card).
+		pynote::core::domain::S_CARD Card;
+		return(Repositories.GetCard(Binding.sCardId, &Card) == pynote::core::storage::E_REPO_RESULT::Ok &&
+			!Card.nDeletedAtUs && m_pApplication->OpenSearchResult(m_Token, Card.sDocumentId, Card.sId));
+	}
+	return(eFound == pynote::core::storage::E_REPO_RESULT::NotFound && m_DocumentPage.OpenFile(_sPath));
+}
+
+// 원본 _save_active_card_as.
+LRESULT C_MAIN::OnSaveCardAs(WORD, WORD, HWND, BOOL&)
+{
+	if (m_sDocumentId)
+	{
+		m_DocumentPage.SaveAs();
+		this->refresh_save_state_();
+	}
+	return(0);
+}
+
+// 원본 _unbind_active_file.
+LRESULT C_MAIN::OnUnbindFile(WORD, WORD, HWND, BOOL&)
+{
+	if (!m_pApplication || !m_sDocumentId || m_DocumentPage.UnbindFile()) { return(0); }
+	const S_APPLICATION_SERVICES& Services = m_pApplication->Services();
+	if (Services.ShowMessage)
+	{
+		Services.ShowMessage(this->m_hWnd, L"파일 연결 끊기", L"결속된 파일이 없습니다.", MB_ICONINFORMATION);
+	}
 	return(0);
 }
 

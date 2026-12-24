@@ -82,6 +82,23 @@ public:
 	};
 	// 시험 관측·장애 주입 자리(RevealObserver 와 같은 성격). 빈 카드를 지우기 직전에 부른다.
 	using CleanupObserver = std::function<void()>;
+	// 원본 card_editor._ask_external_change_choice 의 답이다.
+	enum class E_EXTERNAL_CHOICE { Overwrite, Reload, Cancel };
+	// 파일 결속의 대화상자 자리다(원본 document_page.py save_card_as·_ask_copy_import,
+	// card_editor.py 의 외부 변경 질문). 진짜 대화상자는 셸이 건다. 비면 파일을 덮어쓰지 않고
+	// 카드 내용을 유지하는 답이다.
+	struct S_FILE_PROMPTS
+	{
+		// 새 경로를 고른다. 취소는 nullopt 다.
+		std::function<std::optional<std::wstring>(HWND, const std::wstring& _sDefaultName)> PickSavePath;
+		std::function<E_EXTERNAL_CHOICE(HWND, const std::wstring& _sFileName)> AskExternalChange;
+		// 카드를 여는데 파일이 다를 때: 파일에서 다시 읽으면 참이다.
+		std::function<bool(HWND, const std::wstring& _sFileName)> AskReloadChanged;
+		std::function<bool(HWND, const std::wstring& _sFileName)> AskCopyImport;
+		std::function<void(HWND, const std::wstring& _sTitle, const std::wstring& _sText)> ReportError;
+	};
+	// 창 제목·상태 바가 읽는 결속 상태가 바뀐 자리다.
+	using FileStateNotifier = std::function<void()>;
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -181,7 +198,19 @@ public:
 	bool RevealCreatedCard(const std::string& _sCardId);
 
 	bool OpenSelectedCard();
-	bool Save();
+	// _bInteractive 는 사용자의 저장 명령이다 - 그때만 결속 파일의 외부 변경을 묻는다(원본 save_current).
+	bool Save(bool _bInteractive = false);
+	void SetFilePrompts(S_FILE_PROMPTS _Prompts);
+	void SetFileStateNotifier(FileStateNotifier _Notifier);
+	// 원본 open_file - 아직 결속되지 않은 파일을 이 문서의 카드 한 장(또는 결속 대기)으로 연다.
+	bool OpenFile(const std::wstring& _sPath);
+	// 원본 save_card_as·unbind_file.
+	bool SaveAs();
+	bool UnbindFile();
+	// 편집면에 연결된 카드의 결속 파일 이름이다. 결속이 없으면 빈 문자열이다.
+	std::wstring BoundFileName() const;
+	// 원본 편집기 상태 문구 중 결속 파일에 관한 것. 없으면 빈 문자열이다.
+	const std::wstring& FileStatusText() const noexcept;
 	// 원본 DocumentPage.refresh() 자리 - 저장소에서 카드 목록을 다시 읽는다.
 	bool Refresh();
 	void FocusCardList();

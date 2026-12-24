@@ -15,6 +15,7 @@
 #include "CThreadModalGuard.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/draft_coordinator.h"
+#include "pynote/core/application/file_binding_service.h"
 #include "pynote/core/application/first_input_capture.h"
 #include "pynote/core/application/save_coordinator.h"
 #include "pynote/core/application/workspace_state.h"
@@ -27,6 +28,7 @@
 #include "pynote/core/application/drop_import_plan.h"
 #include "pynote/core/application/import_controller.h"
 #include "pynote/core/application/import_pipeline.h"
+#include "pynote/platform/win32_file_binding_support.h"
 #include "pynote/platform/win32_import_support.h"
 #include <filesystem>
 
@@ -103,6 +105,22 @@ namespace
 		std::wstring sId(Text + 1, 36);
 		::CharLowerBuffW(sId.data(), static_cast<DWORD>(sId.size()));
 		return(utf8(std::move(sId)));
+	}
+
+	// 파일 오류 문구는 UTF-8 이 아닐 수 있다(core·platform 의 좁은 리터럴은 CP949).
+	std::wstring error_text(const std::string& _sValue)
+	{
+		std::wstring sText = wide(_sValue);
+		if (!sText.empty() || _sValue.empty()) { return(sText); }
+		const int nSize = ::MultiByteToWideChar(949, 0, _sValue.data(), static_cast<int>(_sValue.size()), nullptr, 0);
+		sText.resize(static_cast<std::size_t>((std::max)(0, nSize)));
+		::MultiByteToWideChar(949, 0, _sValue.data(), static_cast<int>(_sValue.size()), sText.data(), nSize);
+		return(sText);
+	}
+
+	std::wstring file_name_of(const std::string& _sPath)
+	{
+		return(std::filesystem::path(wide(_sPath)).filename().native());
 	}
 
 	// 부록 A-1 순서 그대로다(index = enum order) - S5 정렬 콤보의 유일한 사실 출처.
@@ -211,6 +229,19 @@ struct C_DOCUMENT_PAGE::S_STATE
 	std::map<std::string, app::E_DRAFT_DISPOSITION> RecoveryDispositions;
 	bool bRecoveryDeclined{ false };
 	C_DOCUMENT_PAGE::CleanupObserver CleanupObserved;
+	// ---- 파일 결속 ----
+	// 원본 _pending_binding: 문단이 0 개인 파일을 연 뒤 첫 카드가 생길 때까지 들고 있다.
+	struct S_PENDING
+	{
+		app::S_PENDING_FILE_BINDING Binding;
+		std::string sPathKey;
+	};
+	C_DOCUMENT_PAGE::S_FILE_PROMPTS FilePrompts;
+	C_DOCUMENT_PAGE::FileStateNotifier FileStateChanged;
+	std::optional<S_PENDING> Pending;
+	// 원본 편집기 상태 문구 중 파일에 관한 것. 다음 편집·카드 전환·저장에서 지운다.
+	std::wstring sFileStatus;
+	pynote::platform::C_WIN32_BINDING_FILE_SYSTEM BindingFiles;
 	// S5: 필터의 "현재 선택값" 은 core 가 아니라 페이지가 든다(선례 bMultiSelectionEnabled,
 	// spec §3.1.7) - core 는 값을 소유할 getter 를 얻지 않는다. 비영속(canon §2-6/native §2-7):
 	// S_DOCUMENT_UI_STATE 에 열이 없고 재오픈은 항상 "모든 출처" 로 보인다.
@@ -460,9 +491,19 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 네이티브에는 그 신호 사슬이 없으므로 여기서 명시로 부른다(refresh_cards 가 S5 에서
 		// 델타 소비로 바뀌어도 이 관측은 그대로 남는다).
 		CardList.CancelPendingBrowse();
+		// 원본 _card_connected: 카드가 연결되면 결속 대기는 사라진다.
+		Pending.reset();
+		sFileStatus.clear();
+		this->file_state_changed_();
 		// 본문을 바꾸지 않는 연결(첫 입력)은 포커스도 두어야 한다 - 포커스가 떠나며 확정된
 		// 조합에서 연결할 때 포커스를 도로 빼앗게 된다.
-		if (_bReplaceEditor) { ::SetFocus(hEditor); }
+		if (_bReplaceEditor)
+		{
+			::SetFocus(hEditor);
+			// 원본 open_card 끝의 _check_external_change_on_open. 누름 처리와 창 생성 도중에 상자를
+			// 열지 않도록 다음 틱에 본다.
+			CardList.PostDeferred([this, sCardId = Card.sId]() { this->check_external_change_(sCardId); });
+		}
 		return(true);
 	}
 
@@ -485,6 +526,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		sCurrentCardId.reset();
 		FirstInput->ResetAfterAcceptedClose();
 		this->set_editor_text({});
+		sFileStatus.clear();
+		this->file_state_changed_();
 	}
 
 	// 원본 card_editor.discard_session_for_deleted_card(:619~632)의 쌍둥이다. 위
@@ -501,6 +544,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		sCurrentCardId.reset();
 		FirstInput->ResetAfterAcceptedClose();
 		this->set_editor_text({});
+		sFileStatus.clear();
+		this->file_state_changed_();
 	}
 
 	// 원본 _body_for_drag(document_page.py:969~976). 1) 편집기에 연결된 카드면 편집기 평문
@@ -523,6 +568,204 @@ struct C_DOCUMENT_PAGE::S_STATE
 		return(Card.sBody);
 	}
 
+	// ---- 파일 결속(원본 document_page.py·card_editor.py 의 결속 부분) ----
+	void file_state_changed_() const
+	{
+		if (FileStateChanged) { FileStateChanged(); }
+	}
+
+	void show_file_status_(std::wstring _sText)
+	{
+		sFileStatus = std::move(_sText);
+		this->file_state_changed_();
+	}
+
+	void report_(const wchar_t* _pszTitle, const std::wstring& _sText) const
+	{
+		if (FilePrompts.ReportError) { FilePrompts.ReportError(hEditor, _pszTitle, _sText); }
+	}
+
+	std::optional<domain::S_FILE_BINDING> binding_of_(const std::string& _sCardId) const
+	{
+		domain::S_FILE_BINDING Binding;
+		if (pRepositories->GetFileBinding(_sCardId, &Binding) != storage::E_REPO_RESULT::Ok) { return(std::nullopt); }
+		return(Binding);
+	}
+
+	// 편집면에 연결된 카드의 결속이다.
+	std::optional<domain::S_FILE_BINDING> connected_binding_() const
+	{
+		if (!sDraftId || !sCurrentCardId) { return(std::nullopt); }
+		return(this->binding_of_(*sCurrentCardId));
+	}
+
+	bool sync_file_(const domain::S_CARD& _Card, bool _bForce, bool _bInteractive, app::S_FILE_SYNC_RESULT* _pResult)
+	{
+		if (app::SyncFile(*pRepositories, _Card, { _bForce, _bInteractive }, &now_us,
+			&pynote::platform::EncodeSystemAnsiStrict, BindingFiles, _pResult)) { return(true); }
+		*_pResult = { app::E_FILE_SYNC_OUTCOME::Failed, utf8(L"결속 정보를 읽거나 쓰지 못했습니다.") };
+		return(false);
+	}
+
+	// 원본 _sync_binding_after_save·_apply_sync_status. 대화형이 아니면 외부 변경을 묻지 않고 파일을
+	// 그대로 둔다. 카드는 이미 저장됐으므로 여기 실패는 저장 결과를 바꾸지 않는다.
+	void sync_binding_after_save_(const domain::S_CARD& _Card, bool _bInteractive)
+	{
+		const auto Binding = this->binding_of_(_Card.sId);
+		if (!Binding) { return; }
+		const std::wstring sName = file_name_of(Binding->sPath);
+		app::S_FILE_SYNC_RESULT Result;
+		this->sync_file_(_Card, false, _bInteractive, &Result);
+		if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::ExternalChange && _bInteractive)
+		{
+			const auto eChoice = FilePrompts.AskExternalChange ?
+				FilePrompts.AskExternalChange(hEditor, sName) : C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Cancel;
+			// 상자가 도는 동안 이 카드가 닫혔을 수 있다.
+			if (bCleaned || sCurrentCardId != _Card.sId) { return; }
+			if (eChoice == C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Overwrite)
+			{
+				this->sync_file_(_Card, true, true, &Result);
+			}
+			else if (eChoice == C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Reload)
+			{
+				// 다시 읽지 못하면 그 사유 문구를 남긴다.
+				if (this->reload_from_file_(*Binding))
+				{
+					this->show_file_status_(L"카드 저장됨 · 파일에서 다시 읽음 " + sName + L" — Ctrl+S 로 확정");
+				}
+				return;
+			}
+		}
+		// 원본의 "저장됨 … · 파일 이름" 은 편집기 바닥 라벨 몫이고 상태 바에는 나오지 않는다.
+		if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::Failed)
+		{
+			this->show_file_status_(L"카드 저장됨 · 파일 쓰기 실패 — 다시 시도: " + error_text(Result.sError));
+		}
+		else if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::ExternalChange)
+		{
+			this->show_file_status_(L"카드 저장됨 · 파일이 외부에서 변경되어 되쓰지 않았습니다");
+		}
+	}
+
+	// 원본 _reload_from_file - 파일 본문을 편집면에 올려 더티 세션으로 둔다. 파일은 건드리지 않는다.
+	bool reload_from_file_(const domain::S_FILE_BINDING& _Binding)
+	{
+		if (!sDraftId) { return(false); }
+		std::vector<std::uint8_t> Bytes;
+		bool bFound = false;
+		if (!BindingFiles.ReadAllBytes(_Binding.sPath, &Bytes, &bFound) || !bFound)
+		{
+			this->show_file_status_(L"파일을 다시 읽지 못했습니다: " + file_name_of(_Binding.sPath));
+			return(false);
+		}
+		app::S_DETECTED_TEXT Detected;
+		if (!app::DetectText(Bytes, &pynote::platform::DecodeSystemAnsiStrict, &Detected))
+		{
+			this->show_file_status_(L"파일을 텍스트로 해석하지 못해 다시 읽지 않았습니다.");
+			return(false);
+		}
+		bSynchronizing = true;
+		Editor.LoadText(wide(Detected.sText), 0);
+		bSynchronizing = false;
+		this->synchronize_editor({ E_TEXT_INPUT_SOURCE::None, 0 });
+		return(true);
+	}
+
+	// 원본 _check_external_change_on_open.
+	void check_external_change_(const std::string& _sCardId)
+	{
+		if (bCleaned || !sDraftId || sCurrentCardId != _sCardId) { return; }
+		const auto Binding = this->binding_of_(_sCardId);
+		if (!Binding || !Binding->sSyncedHash) { return; }
+		const std::wstring sName = file_name_of(Binding->sPath);
+		std::vector<std::uint8_t> Bytes;
+		bool bFound = false;
+		if (!BindingFiles.ReadAllBytes(Binding->sPath, &Bytes, &bFound))
+		{
+			this->show_file_status_(L"결속 파일을 읽지 못했습니다: " + error_text(BindingFiles.LastError()));
+			return;
+		}
+		if (!bFound)
+		{
+			this->show_file_status_(L"결속 파일이 없습니다 — 다음 저장에서 다시 만듭니다: " + sName);
+			return;
+		}
+		if (app::HashBytes(Bytes) == *Binding->sSyncedHash) { return; }
+		if (!FilePrompts.AskReloadChanged || !FilePrompts.AskReloadChanged(hEditor, sName)) { return; }
+		if (!bCleaned && sCurrentCardId == _sCardId) { this->reload_from_file_(*Binding); }
+	}
+
+	// 원본 _promote_pending_binding - 첫 카드에 결속 대기를 붙인다. 파일은 아직 쓰지 않는다.
+	void promote_pending_(const std::string& _sCardId)
+	{
+		if (!Pending) { return; }
+		const S_PENDING Taken = *std::exchange(Pending, std::nullopt);
+		domain::S_FILE_BINDING Binding;
+		Binding.sCardId = _sCardId;
+		Binding.sPath = Taken.Binding.sPath;
+		Binding.sPathKey = Taken.sPathKey;
+		Binding.sEncoding = Taken.Binding.sEncoding;
+		Binding.bBom = Taken.Binding.bBom;
+		Binding.eNewline = Taken.Binding.eNewline;
+		Binding.bTrailingNewline = Taken.Binding.bTrailingNewline;
+		Binding.nBoundAtUs = now_us();
+		if (pRepositories->UpsertFileBinding(Binding) != storage::E_REPO_RESULT::Ok)
+		{
+			this->report_(L"파일 열기 실패", file_name_of(Binding.sPath) + L": 파일 결속을 저장하지 못했습니다.");
+		}
+	}
+
+	// 원본 can_leave_editor(protect_now=True).
+	bool leave_gate_()
+	{
+		return(pOwner->Protect() && pOwner->CanLeave() != app::E_LEAVE_RESULT::Denied);
+	}
+
+	app::E_LEAVE_RESULT approved_(app::E_LEAVE_RESULT _eResult)
+	{
+		// 원본 DocumentPage.can_leave_editor 는 승인하면 결속 대기를 버린다.
+		Pending.reset();
+		return(_eResult);
+	}
+
+	// 원본 _create_card_from_file - 파일 본문으로 카드 한 장을 만든다.
+	std::optional<std::string> create_card_from_file_(const std::wstring& _sName, const std::string& _sText)
+	{
+		std::vector<domain::S_CARD> Created;
+		if (pCardService->CreateCards(sDocumentId, _sText, domain::E_CAPTURE_OPERATION_SOURCE::Import,
+			false, std::nullopt, &Created) != app::E_CARD_SERVICE_RESULT::Ok)
+		{
+			this->report_(L"파일 열기 실패", _sName + L": 카드를 만들지 못했습니다.");
+			return(std::nullopt);
+		}
+		if (Created.size() != 1)
+		{
+			this->report_(L"파일 열기 실패", _sName + L": 카드가 정확히 한 장 생성되지 않았습니다.");
+			return(std::nullopt);
+		}
+		this->refresh_cards(false);
+		this->notify_change();
+		return(Created.front().sId);
+	}
+
+	// 원본 _import_rejected_file - 결속할 수 없는 파일은 사본 가져오기만 된다. 파일은 건드리지 않는다.
+	bool import_rejected_file_(const std::wstring& _sName, const std::string& _sPath,
+		const std::vector<std::uint8_t>& _Bytes)
+	{
+		if (!FilePrompts.AskCopyImport || !FilePrompts.AskCopyImport(hEditor, _sName)) { return(false); }
+		const domain::C_PARAGRAPH_PARSER Parser;
+		const app::C_IMPORT_PIPELINE Pipeline(Parser, &pynote::platform::DecodeSystemAnsi);
+		app::S_IMPORT_PREPARATION Preparation;
+		if (Pipeline.PrepareFromBytes(_sPath, _Bytes, &Preparation) != app::E_IMPORT_RESULT::Ok)
+		{
+			this->report_(L"파일 열기 실패", _sName + L": 가져올 비어 있지 않은 문단이 없습니다.");
+			return(false);
+		}
+		if (bCleaned || !this->leave_gate_()) { return(false); }
+		const auto sCardId = this->create_card_from_file_(_sName, Preparation.sText);
+		return(sCardId && pOwner->OpenCard(*sCardId));
+	}
+
 	// 편집 컨트롤의 본문 변경 통지를 받는 자리다.
 	void synchronize_editor(const S_TEXT_CHANGE& _Change)
 	{
@@ -539,6 +782,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 			const auto Captured = FirstInput->OnMeaningfulInsertion(sText,
 				bPaste ? domain::E_CAPTURE_OPERATION_SOURCE::Paste : domain::E_CAPTURE_OPERATION_SOURCE::Typing);
 			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::CreationFailed) { return; }
+			// 원본 _card_created: 결속 대기는 연결보다 먼저 새 카드에 붙인다.
+			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::ConnectCreatedCard && Captured.sConnectedCardId)
+			{
+				this->promote_pending_(*Captured.sConnectedCardId);
+			}
 			if (Captured.sConnectedCardId && !this->open_card(*Captured.sConnectedCardId, false)) { return; }
 			if (Captured.sConnectedCardId) { this->notify_change(); }
 		}
@@ -546,6 +794,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 원본 inputMethodEvent 는 본문을 반영하기 전에 조합 상태를 알린다. 조합 중 붙여넣기로 방금
 		// 연결된 초안도 여기서 조합 상태를 넘겨받는다(원본 _connect_pending_card 의 was_composing).
 		this->sync_composing_();
+		// 원본 _sync_session: 새 편집은 파일 상태 문구를 "편집 중" 으로 덮는다.
+		sFileStatus.clear();
 		const auto Updated = pDraftCoordinator->UpdateSession(*sDraftId, sText, nCursor, bPaste);
 		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return; }
 		if (sCurrentCardId)
@@ -759,6 +1009,8 @@ bool C_DOCUMENT_PAGE::Init(
 	State.bCardSaveFailed = false;
 	State.sDraftId.reset();
 	State.sCurrentCardId.reset();
+	State.Pending.reset();
+	State.sFileStatus.clear();
 	// 새 페이지의 출처 필터는 "모두" 다 - 앞 문서의 값이 남으면 새 콤보와 어긋난다.
 	State.eSourceFilter.reset();
 	State.hInstance = _hInstance;
@@ -1179,11 +1431,11 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 		if (!Session) { return(app::E_LEAVE_RESULT::Denied); }
 		// 깨끗한 세션은 승인만 한다(원본 can_leave_editor: session.dirty 가 아니면 True) - 세션을 여기서
 		// 풀면 앱 종료의 persist(승인 뒤)가 편집기 카드를 잃는다(실측 2026-08-21 D-04: 재시작 복원 실패).
-		if (!Session->bDirty) { return(app::E_LEAVE_RESULT::ApprovedClean); }
+		if (!Session->bDirty) { return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean)); }
 	}
 	// CEILING: 원본은 카드 없는 본문을 연결 전 초안에 보관하고 묻지 않는다. 여기는 그 초안이 없어
 	// 저장·버리기를 묻는다 - 상향 경로 = 연결 전 초안 보호.
-	else if (!m_pState->has_unstored_text_()) { return(app::E_LEAVE_RESULT::ApprovedClean); }
+	else if (!m_pState->has_unstored_text_()) { return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean)); }
 	E_LEAVE_CHOICE eChoice = E_LEAVE_CHOICE::Cancel;
 	if (m_pState->LeavePrompt) { eChoice = m_pState->LeavePrompt(m_pState->hEditor); }
 	else
@@ -1203,7 +1455,7 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 	{
 		// 셸의 질문은 먼저 저장하고, 그 발행이 창의 문서를 바꿀 수 있다 - 연결이 풀린 것은 실패가 아니다.
 		if (!this->Save()) { ::SetFocus(m_pState->hEditor); return(app::E_LEAVE_RESULT::Denied); }
-		return(app::E_LEAVE_RESULT::ApprovedAfterSave);
+		return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedAfterSave));
 	}
 	// 버리기는 원본도 승인 단계에서 세션을 버리고 편집면을 비운다(can_leave_editor 의 else 분기).
 	if (sDraftId && m_pState->pDraftCoordinator->DiscardSession(*sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
@@ -1214,7 +1466,9 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 	m_pState->sCurrentCardId.reset();
 	m_pState->FirstInput->ResetAfterAcceptedClose();
 	m_pState->set_editor_text({});
-	return(app::E_LEAVE_RESULT::ApprovedClean);
+	m_pState->sFileStatus.clear();
+	m_pState->file_state_changed_();
+	return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean));
 }
 
 app::E_LEAVE_RESULT C_DOCUMENT_PAGE::RequestLeave()
@@ -1236,6 +1490,8 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::RequestLeave()
 		m_pState->sCurrentCardId.reset();
 		m_pState->FirstInput->ResetAfterAcceptedClose();
 		m_pState->set_editor_text({});
+		m_pState->sFileStatus.clear();
+		m_pState->file_state_changed_();
 	}
 	this->FocusCardList();
 	return(Result);
@@ -1700,8 +1956,9 @@ bool C_DOCUMENT_PAGE::OpenSelectedCard()
 	return(m_pState->open_card(sCardId, true));
 }
 
-bool C_DOCUMENT_PAGE::Save()
+bool C_DOCUMENT_PAGE::Save(bool _bInteractive)
 {
+	m_pState->sFileStatus.clear();
 	if (!m_pState->sDraftId)
 	{
 		if (!m_pState->has_unstored_text_()) { return(true); }
@@ -1730,7 +1987,194 @@ bool C_DOCUMENT_PAGE::Save()
 	}
 	// 원본의 저장은 update_card 로 행만 고친다 - 선택·현재가 남는다.
 	if (!m_pState->refresh_cards(false)) { return(false); }
+	// 원본 save_current: 저장한 카드(바뀐 것이 없어도)의 결속 파일을 맞춘다.
+	if (Result.Card) { m_pState->sync_binding_after_save_(*Result.Card, _bInteractive); }
 	m_pState->notify_change();
+	return(true);
+}
+
+void C_DOCUMENT_PAGE::SetFilePrompts(S_FILE_PROMPTS _Prompts)
+{
+	m_pState->FilePrompts = std::move(_Prompts);
+}
+
+void C_DOCUMENT_PAGE::SetFileStateNotifier(FileStateNotifier _Notifier)
+{
+	m_pState->FileStateChanged = std::move(_Notifier);
+}
+
+std::wstring C_DOCUMENT_PAGE::BoundFileName() const
+{
+	if (m_pState->bCleaned) { return(std::wstring{}); }
+	const auto Binding = m_pState->connected_binding_();
+	return(Binding ? file_name_of(Binding->sPath) : std::wstring{});
+}
+
+const std::wstring& C_DOCUMENT_PAGE::FileStatusText() const noexcept { return(m_pState->sFileStatus); }
+
+// 원본 open_file(document_page.py). 이미 결속된 경로의 라우팅은 창(원본 open_file_path)이 먼저 한다.
+bool C_DOCUMENT_PAGE::OpenFile(const std::wstring& _sPath)
+{
+	auto& State = *m_pState;
+	if (State.bCleaned) { return(false); }
+	const std::wstring sName = std::filesystem::path(_sPath).filename().native();
+	const std::string sPath = utf8(_sPath);
+	std::vector<std::uint8_t> Bytes;
+	std::string sError;
+	if (!pynote::platform::ReadFileBounded(sPath, app::MAX_IMPORT_FILE_BYTES + 1, &Bytes, &sError))
+	{
+		State.report_(L"파일 열기 실패", sName + L": " + error_text(sError));
+		return(false);
+	}
+	if (Bytes.size() > app::MAX_IMPORT_FILE_BYTES)
+	{
+		State.report_(L"파일 열기 실패", sName + L": 파일당 4 MiB 상한을 초과했습니다.");
+		return(false);
+	}
+	app::S_DETECTED_TEXT Detected;
+	if (!app::DetectText(Bytes, &pynote::platform::DecodeSystemAnsiStrict, &Detected))
+	{
+		return(State.import_rejected_file_(sName, sPath, Bytes));
+	}
+	// 점유 판정을 이탈 게이트보다 먼저 한다 - 거절될 요청 때문에 지금 편집을 닫지 않는다.
+	std::string sResolved;
+	std::string sPathKey;
+	if (!pynote::platform::ResolveBindingPath(sPath, &sResolved, &sPathKey)) { return(false); }
+	app::S_BINDING_PATH_RESOLUTION Resolution;
+	if (!app::PrepareBindingPath(*State.pRepositories, sPathKey, &Resolution)) { return(false); }
+	if (Resolution.eStatus == app::E_BINDING_PATH_STATUS::HeldByActiveCard)
+	{
+		State.report_(L"파일 열기 실패", sName + L": 이미 다른 카드에 결속된 파일입니다.");
+		return(false);
+	}
+	if (!State.leave_gate_()) { return(false); }
+
+	if (domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(Detected.sText))
+	{
+		// 원본 _start_pending_binding: 열려 있던 카드는 닫고 빈 편집면 + 결속 대기로 연다.
+		if (State.sDraftId && this->CloseEditor() == app::E_LEAVE_RESULT::Denied) { return(false); }
+		State.Pending = S_STATE::S_PENDING{ { sResolved, Detected.sEncoding, Detected.bBom,
+			Detected.eNewline, Detected.bTrailingNewline }, sPathKey };
+		this->FocusEditor();
+		if (!Bytes.empty()) { State.show_file_status_(L"원본 공백 내용은 첫 저장 때 대체됩니다"); }
+		return(true);
+	}
+
+	const auto sCardId = State.create_card_from_file_(sName, Detected.sText);
+	if (!sCardId) { return(false); }
+	// 원본 _binding_for_opened_file. synced_size 는 방금 읽은 바이트 길이다.
+	const std::int64_t nNowUs = now_us();
+	domain::S_FILE_BINDING Binding;
+	Binding.sCardId = *sCardId;
+	Binding.sPath = sResolved;
+	Binding.sPathKey = sPathKey;
+	Binding.sEncoding = Detected.sEncoding;
+	Binding.bBom = Detected.bBom;
+	Binding.eNewline = Detected.eNewline;
+	Binding.bTrailingNewline = Detected.bTrailingNewline;
+	Binding.nBoundAtUs = nNowUs;
+	Binding.nSyncedSize = static_cast<std::int64_t>(Bytes.size());
+	std::int64_t nStatSize = 0;
+	std::int64_t nStatMtimeNs = 0;
+	if (State.BindingFiles.Stat(sResolved, &nStatSize, &nStatMtimeNs)) { Binding.nSyncedMtimeNs = nStatMtimeNs; }
+	Binding.sSyncedHash = app::HashBytes(Bytes);
+	Binding.nSyncedAtUs = nNowUs;
+	if (State.pRepositories->UpsertFileBinding(Binding) != storage::E_REPO_RESULT::Ok)
+	{
+		State.report_(L"파일 열기 실패", sName + L": 파일 결속을 저장하지 못했습니다.");
+		return(false);
+	}
+	if (!this->OpenCard(*sCardId)) { return(false); }
+	State.file_state_changed_();
+	return(true);
+}
+
+// 원본 save_card_as(document_page.py) - 편집 중인 카드를 새 경로에 결속하고 바로 쓴다.
+bool C_DOCUMENT_PAGE::SaveAs()
+{
+	auto& State = *m_pState;
+	if (State.bCleaned) { return(false); }
+	// 카드가 아직 없는 새 입력이면 먼저 확정해 카드를 만든다.
+	if (!State.sDraftId) { this->Save(true); }
+	if (!State.sDraftId || !State.sCurrentCardId)
+	{
+		State.report_(L"다른 이름으로 저장", L"저장할 카드가 없습니다.");
+		return(false);
+	}
+	const std::string sCardId = *State.sCurrentCardId;
+	const auto Current = State.binding_of_(sCardId);
+	if (!State.FilePrompts.PickSavePath) { return(false); }
+	const auto sPicked = State.FilePrompts.PickSavePath(State.hEditor,
+		Current ? file_name_of(Current->sPath) : std::wstring{});
+	// 상자가 도는 동안 이 카드가 닫혔을 수 있다.
+	if (!sPicked || State.bCleaned || State.sCurrentCardId != sCardId) { return(false); }
+	std::string sResolved;
+	std::string sPathKey;
+	if (!pynote::platform::ResolveBindingPath(utf8(*sPicked), &sResolved, &sPathKey)) { return(false); }
+	const std::wstring sName = file_name_of(sResolved);
+	domain::S_FILE_BINDING Holder;
+	const auto eHolder = State.pRepositories->FindActiveBindingByPath(sPathKey, &Holder);
+	if (eHolder == storage::E_REPO_RESULT::Ok && Holder.sCardId != sCardId)
+	{
+		State.report_(L"다른 이름으로 저장 실패", sName + L": 이미 다른 카드에 결속된 파일입니다.");
+		return(false);
+	}
+	if (eHolder != storage::E_REPO_RESULT::Ok && eHolder != storage::E_REPO_RESULT::NotFound) { return(false); }
+	app::S_BINDING_PATH_RESOLUTION Resolution;
+	if (!app::PrepareBindingPath(*State.pRepositories, sPathKey, &Resolution)) { return(false); }
+	// 되쓰기 형식은 지금 결속의 것이고, 없으면 BOM 없는 UTF-8·CRLF 다. 확장자는 강제하지 않는다.
+	domain::S_FILE_BINDING Binding;
+	Binding.sCardId = sCardId;
+	Binding.sPath = sResolved;
+	Binding.sPathKey = sPathKey;
+	Binding.sEncoding = Current ? Current->sEncoding : std::string("utf-8");
+	Binding.bBom = Current && Current->bBom;
+	Binding.eNewline = Current ? Current->eNewline : domain::E_NEWLINE_KIND::Crlf;
+	Binding.bTrailingNewline = Current && Current->bTrailingNewline;
+	Binding.nBoundAtUs = now_us();
+	if (State.pRepositories->UpsertFileBinding(Binding) != storage::E_REPO_RESULT::Ok) { return(false); }
+	// 결속을 먼저 옮긴 뒤 확정한다 - 편집 중인 본문이 앞 파일이 아니라 새 경로에만 기록된다.
+	if (!this->Save(true))
+	{
+		if (Current) { State.pRepositories->UpsertFileBinding(*Current); }
+		else { State.pRepositories->DeleteFileBinding(sCardId); }
+		State.file_state_changed_();
+		State.report_(L"다른 이름으로 저장 실패", sName + L": 카드를 확정하지 못해 기록하지 않았습니다.");
+		return(false);
+	}
+	domain::S_CARD Card;
+	if (State.pRepositories->GetCard(sCardId, &Card) != storage::E_REPO_RESULT::Ok)
+	{
+		State.report_(L"다른 이름으로 저장 실패", L"카드를 찾지 못했습니다.");
+		return(false);
+	}
+	// 저장 상자가 덮어쓰기를 이미 확인했으므로 외부 변경을 다시 묻지 않는다.
+	app::S_FILE_SYNC_RESULT Result;
+	State.sync_file_(Card, true, true, &Result);
+	if (Result.eOutcome == app::E_FILE_SYNC_OUTCOME::Failed)
+	{
+		State.file_state_changed_();
+		State.report_(L"다른 이름으로 저장 실패", sName + L": " + error_text(Result.sError));
+		return(false);
+	}
+	State.sFileStatus.clear();
+	State.file_state_changed_();
+	return(true);
+}
+
+// 원본 unbind_file - 결속 행만 지운다. 카드와 파일은 건드리지 않는다.
+bool C_DOCUMENT_PAGE::UnbindFile()
+{
+	auto& State = *m_pState;
+	if (State.bCleaned) { return(false); }
+	if (State.connected_binding_())
+	{
+		if (State.pRepositories->DeleteFileBinding(*State.sCurrentCardId) != storage::E_REPO_RESULT::Ok) { return(false); }
+	}
+	else if (!State.Pending) { return(false); }
+	State.Pending.reset();
+	State.sFileStatus.clear();
+	State.file_state_changed_();
 	return(true);
 }
 

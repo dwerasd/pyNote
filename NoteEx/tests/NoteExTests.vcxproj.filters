@@ -429,6 +429,9 @@
 	<ClCompile Include="harness\src\w6_app_integration_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="harness\src\w7_app_file_binding_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
 	<ClCompile Include="harness\src\w6_app_delete_drop_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>

@@ -151,6 +151,18 @@ namespace pynote::harness
 		// 문서 목록 대화상자의 대답. 기본은 거절·취소다.
 		bool bDocumentConfirm{ false };
 		std::optional<std::wstring> DocumentInput;
+		// 파일 결속 상자의 대역이다. 답을 정해 두고 호출을 센다(기본값은 취소·유지).
+		std::optional<std::wstring> OpenPick;
+		std::optional<std::wstring> SavePick;
+		std::wstring sSaveDefaultName;
+		C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE ExternalChoice{ C_DOCUMENT_PAGE::E_EXTERNAL_CHOICE::Cancel };
+		bool bReloadChanged{ false };
+		bool bCopyImport{ false };
+		int nOpenPicks{ 0 };
+		int nSavePicks{ 0 };
+		int nExternalAsks{ 0 };
+		int nReloadAsks{ 0 };
+		int nCopyAsks{ 0 };
 
 	private:
 		S_APPLICATION_SERVICES services_();

@@ -46,6 +46,12 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hFile, MF_STRING, IDM_NEW_DOCUMENT, L"새 문서\tCtrl+N") ||
 		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+Shift+O") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
+		// 원본 파일 메뉴 차례(main_window.py _create_menus): 열기, 저장, 다른 이름으로 저장, 결속 끊기.
+		!append(hFile, MF_STRING, IDM_OPEN_FILE, L"열기…\tCtrl+O") ||
+		!append(hFile, MF_STRING, IDM_SAVE_CARD, L"저장\tCtrl+S") ||
+		!append(hFile, MF_STRING, IDM_SAVE_CARD_AS, L"다른 이름으로 저장…\tCtrl+Shift+S") ||
+		!append(hFile, MF_STRING, IDM_UNBIND_FILE, L"파일 연결 끊기") ||
+		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_STRING, IDM_IMPORT_TEXT, L"파일 가져오기…\tCtrl+Shift+I") ||
 		!append(hFile, MF_STRING, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…\tCtrl+Shift+E") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
@@ -53,7 +59,6 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hFile, MF_STRING, IDM_RESTORE_BACKUP, L"DB 백업을 파일로 복원…\tCtrl+Alt+R") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_STRING, IDM_EXIT, L"끝내기") ||
-		!append(hEdit, MF_STRING, IDM_SAVE_CARD, L"저장\tCtrl+S") ||
 		!append(hEdit, MF_STRING, IDM_FIND, L"찾기\tCtrl+F") ||
 		!append(hEdit, MF_STRING, IDM_REPLACE, L"바꾸기\tCtrl+H") ||
 		!append(hEdit, MF_STRING, IDM_GLOBAL_SEARCH, L"문서와 카드 검색…\tCtrl+P") ||
@@ -110,6 +115,8 @@ std::vector<ACCEL> pynote::shell::RuntimeAccelerators()
 		{ FCONTROL | FSHIFT | FVIRTKEY, 'E', IDM_EXPORT_TEXT },
 		{ FCONTROL | FALT | FVIRTKEY, 'B', IDM_CREATE_BACKUP },
 		{ FCONTROL | FALT | FVIRTKEY, 'R', IDM_RESTORE_BACKUP },
+		{ FCONTROL | FVIRTKEY, 'O', IDM_OPEN_FILE },
+		{ FCONTROL | FSHIFT | FVIRTKEY, 'S', IDM_SAVE_CARD_AS },
 	};
 }
 

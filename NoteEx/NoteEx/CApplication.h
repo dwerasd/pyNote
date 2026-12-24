@@ -116,6 +116,10 @@ struct S_APPLICATION_SERVICES
 	// 파일 메뉴의 내보내기·백업·복원이 쓰는 대화상자다. 비면 아무것도 하지 않는다.
 	std::function<std::optional<S_PICKED_FILE>(HWND _hParent, const S_FILE_PICK& _Request)> PickFile;
 	std::function<std::optional<bool>(HWND _hParent)> PickExportNewline;
+	// 파일 열기 상자(원본 main_window.py _open_file). 취소는 nullopt 다.
+	std::function<std::optional<std::wstring>(HWND _hParent)> PickOpenPath;
+	// 결속 화면의 상자들. ReportError 는 창이 ShowMessage 로 채운다.
+	C_DOCUMENT_PAGE::S_FILE_PROMPTS FilePrompts;
 };
 
 S_APPLICATION_SERVICES ProductionServices();

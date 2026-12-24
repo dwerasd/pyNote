@@ -157,6 +157,8 @@ public:
 	bool OpenDocumentLocal(const std::string& _sDocumentId);
 	// 원본 DocumentPage.open_card(document_page.py:303~310).
 	bool OpenCard(const std::string& _sCardId);
+	// 원본 open_file_path(main_window.py) - 결속된 경로는 소유 문서의 카드를 열고, 아니면 이 문서에 연다.
+	bool OpenFilePath(const std::wstring& _sPath);
 	// 원본 can_leave_editor(protect_now=True) - 초안을 보호한 뒤 이탈 승인을 받는다.
 	bool ApproveDocumentLeave();
 
@@ -194,6 +196,9 @@ public:
 		COMMAND_ID_HANDLER(IDM_GLOBAL_SEARCH, OnGlobalSearch)
 		COMMAND_ID_HANDLER(IDM_IMPORT_TEXT, OnImportText)
 		COMMAND_ID_HANDLER(IDM_SAVE_CARD, OnSaveCard)
+		COMMAND_ID_HANDLER(IDM_OPEN_FILE, OnOpenFile)
+		COMMAND_ID_HANDLER(IDM_SAVE_CARD_AS, OnSaveCardAs)
+		COMMAND_ID_HANDLER(IDM_UNBIND_FILE, OnUnbindFile)
 		COMMAND_ID_HANDLER(IDM_FIND, OnFind)
 		COMMAND_ID_HANDLER(IDM_REPLACE, OnReplace)
 		COMMAND_ID_HANDLER(IDM_CARD_LIST, OnCardList)
@@ -234,6 +239,9 @@ public:
 	LRESULT OnGlobalSearch(WORD, WORD, HWND, BOOL&);
 	LRESULT OnImportText(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSaveCard(WORD, WORD, HWND, BOOL&);
+	LRESULT OnOpenFile(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSaveCardAs(WORD, WORD, HWND, BOOL&);
+	LRESULT OnUnbindFile(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFind(WORD, WORD, HWND, BOOL&);
 	LRESULT OnReplace(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCardList(WORD, WORD, HWND, BOOL&);

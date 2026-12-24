@@ -233,6 +233,7 @@
 	<ClCompile Include="..\NoteEx\CTextEditorCommands.cpp" />
 	<ClCompile Include="harness\src\w5_find_test.cpp" />
 	<ClCompile Include="harness\src\w5_app_command_test.cpp" />
+	<ClCompile Include="harness\src\w7_app_file_binding_test.cpp" />
 	<ClCompile Include="harness\src\w7_app_dialogs_test.cpp" />
 	<ClCompile Include="..\NoteEx\CMainFileMenu.cpp" />
 	<ClCompile Include="harness\src\w7_app_file_menu_test.cpp" />
