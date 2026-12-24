@@ -1,4 +1,4 @@
-#include "pynote/core/domain/card_list_projection.h"
+﻿#include "pynote/core/domain/card_list_projection.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -172,13 +172,9 @@ namespace pynote::core::domain
 		const auto beforeMode=m_eSelectionMode;const auto beforeCurrent=m_sCurrentCardId;const auto beforeSelected=m_SelectedCardIds;
 		m_eSelectionMode=enabled?E_CARD_SELECTION_MODE::Extended:E_CARD_SELECTION_MODE::Single;
 		this->normalize_selection_();
-		if(!enabled) {
-			std::optional<std::string> survivor;
-			if(m_sCurrentCardId&&std::find(m_SelectedCardIds.begin(),m_SelectedCardIds.end(),*m_sCurrentCardId)!=m_SelectedCardIds.end())survivor=m_sCurrentCardId;
-			else if(!m_SelectedCardIds.empty())survivor=m_SelectedCardIds.front();
-			else if(m_sCurrentCardId&&this->RowForCard(*m_sCurrentCardId))survivor=m_sCurrentCardId;
-			m_SelectedCardIds=survivor?std::vector<std::string>{*survivor}:std::vector<std::string>{};m_sCurrentCardId=survivor;
-		}
+		// 원본(card_stream.py:154~179)은 두 장 이상 골랐을 때만 한 장으로 줄이고 현재를 그 카드로 옮긴다.
+		// 0·1장이면 선택도 현재도 건드리지 않는다. 남길 한 장은 위 정규화가 이미 골랐다.
+		if(!enabled&&beforeSelected.size()>1)m_sCurrentCardId=m_SelectedCardIds.front();
 		this->record_selection_change_(beforeMode,beforeCurrent,beforeSelected);
 	}
 

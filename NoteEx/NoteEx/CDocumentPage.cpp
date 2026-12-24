@@ -196,9 +196,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 		}
 	}
 
-	// 원본 DocumentPage.refresh(): 목록만 다시 읽는다. 선택·현재 카드는 프로젝션이 들고
-	// 있으므로 되돌려 놓을 것이 없고, 스크롤도 새 내용 높이로 클램프만 된다(결정 5 의 S1 몫).
-	bool refresh_cards()
+	// 원본 DocumentPage.refresh(): 목록만 다시 읽는다. 스크롤은 새 내용 높이로 클램프만 된다
+	// (결정 5 의 S1 몫). 원본 refresh() 는 모델을 리셋해 선택·현재를 비운다.
+	// _bModelReset=false 는 원본이 refresh() 를 부르지 않고 행만 넣거나 고치는 자리다
+	// (저장 = update_card, 열기·첫 입력 = add_cards/reveal_card) - 선택·현재가 남는다.
+	bool refresh_cards(bool _bModelReset = true)
 	{
 		std::vector<domain::S_CARD> Cards;
 		if (pCardService->ListActiveCards(sDocumentId, this->service_sort(), &Cards) !=
@@ -231,20 +233,21 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 읽기가 실패하면 원본은 예외로 빠져나가 리셋에 닿지 않으므로 여기서도 취소하지 않는다.
 		CardList.CancelPendingBrowse();
 		Projection->SetCards(Cards);
-		CardList.OnProjectionChanged();
+		if (_bModelReset) { CardList.OnModelReset(); }
+		else { CardList.OnProjectionChanged(); }
 		// 리셋 뒤 - 원본의 넷째, 별도 set_reconstruction_unavailable_ids 호출과 같다.
 		CardList.SetReconstructionUnavailableIds(std::move(ReconstructionUnavailable));
 		return(true);
 	}
 
 	// 원본 reveal_card(document_page.py:286~296) 등가 - 보이는 카드면 선택까지 옮기고
-	// 화면에 들인다. 필터에 가려 행이 없으면 현재 카드만 잡는다.
+	// 화면에 들인다. 필터에 가려 행이 없으면 원본처럼 기존 선택·현재를 그대로 둔다.
 	void select_current_card_()
 	{
 		if (!sCurrentCardId) { return; }
 		// 원본과 같은 reveal_card 한 자리로 모은다 - 대기 중 휠 탐색 취소와 앵커 이동까지
-		// 포함된다. 행이 없으면(필터에 가림) 현재 카드만 잡던 S1/W3 갈래를 그대로 둔다.
-		if (!pOwner->RevealCard(*sCurrentCardId)) { Projection->SetCurrentCardId(*sCurrentCardId); }
+		// 포함된다.
+		pOwner->RevealCard(*sCurrentCardId);
 	}
 
 	// 기동 복구 처분의 W3 자리(원본 app.py:893 _resolve_startup_recovery → main_window.py:994
@@ -286,7 +289,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		sCurrentCardId = Card.sId;
 		if (_bReplaceEditor) { this->set_editor_text(Opened.Session->sText); }
 		// 새로 만들어진 카드는 이 갱신 뒤에야 프로젝션에 들어온다 - 선택은 그 다음이다.
-		this->refresh_cards();
+		// 원본의 열기는 모델을 리셋하지 않는다.
+		this->refresh_cards(false);
 		// 마우스 press·Enter 는 이미 현재 카드를 잡아 두었다 - 여기서 다시 선택하면 방금 만든
 		// 다중 선택이 한 장으로 접힌다(오라클 M5/M10 이 열기 뒤에도 선택을 유지한다).
 		if (_bReveal) { this->select_current_card_(); }
@@ -1020,7 +1024,7 @@ bool C_DOCUMENT_PAGE::DeleteCards(const std::vector<std::string>& _CardIds)
 		}
 	}
 	State.release_if_removed_();
-	// 프로젝션이 지워진 id 를 버리고 core 정규화가 선택에서도 뺀다 - 다시 선택하지 않는다.
+	// 원본 refresh() 와 같이 선택·현재가 비워진다 - 다시 선택하지 않는다.
 	State.refresh_cards();
 	State.notify_change();
 	// 원본은 삭제 뒤 포커스를 옮기지 않는다.
@@ -1166,7 +1170,8 @@ bool C_DOCUMENT_PAGE::Save()
 		m_pState->Projection->SetCardDirty(Result.Card->sId, false);
 		if (bWasDirty) { m_pState->CardList.NotifyCardDirtyChanged(Result.Card->sId); }
 	}
-	if (!m_pState->refresh_cards()) { return(false); }
+	// 원본의 저장은 update_card 로 행만 고친다 - 선택·현재가 남는다.
+	if (!m_pState->refresh_cards(false)) { return(false); }
 	m_pState->notify_change();
 	return(true);
 }
@@ -1223,12 +1228,12 @@ void C_DOCUMENT_PAGE::SetSortMode(domain::E_CARD_LIST_SORT_MODE _eMode)
 {
 	auto& State = *m_pState;
 	// 같은 값이면 core 를 건드리기 전에 여기서 먼저 돌아간다 - core 자체 조기 반환은
-	// CancelPendingBrowse()/OnProjectionChanged() 같은 페이지 수준 부작용을 못 막는다
+	// CancelPendingBrowse()/OnModelReset() 같은 페이지 수준 부작용을 못 막는다
 	// (spec §3.1.6).
 	if (State.Projection->SortMode() == _eMode) { return; }
 	State.CardList.CancelPendingBrowse();
 	State.Projection->SetSortMode(_eMode);
-	State.CardList.OnProjectionChanged();
+	State.CardList.OnModelReset();
 }
 
 void C_DOCUMENT_PAGE::SetSourceFilter(std::optional<domain::E_CARD_SOURCE> _eSource)
@@ -1244,7 +1249,7 @@ void C_DOCUMENT_PAGE::SetSourceFilter(std::optional<domain::E_CARD_SOURCE> _eSou
 	State.Projection->SetSourceFilter(_eSource ?
 		std::optional<std::set<domain::E_CARD_SOURCE>>{ std::set<domain::E_CARD_SOURCE>{ *_eSource } } :
 		std::nullopt);
-	State.CardList.OnProjectionChanged();
+	State.CardList.OnModelReset();
 }
 
 std::optional<domain::E_CARD_SOURCE> C_DOCUMENT_PAGE::SourceFilter() const noexcept

@@ -310,6 +310,19 @@ TEST_CASE("CAP-FI-038 owned document open resolves to activation not a new windo
 	REQUIRE(Registry.Size() == 2);
 }
 
+TEST_CASE("PLAN-W1-0005 data policy object defaults preview lines to three", "[W3-settings-bus-status][PLAN-W1-0005]")
+{
+	// 원본 tests/integration/test_database.py:64~73. 원본 객체의 updated_at_us 는 적재 대상이
+	// 아니라 네이티브 구조체에 없다(CChangeBus.h 의 S_DATA_POLICY 주석).
+	shell::S_DATA_POLICY Policy;
+	Policy.nDraftIdleMs = 2000;
+	Policy.sSplitPolicy = "keep";
+	Policy.dBackupIntervalHours = 24.0;
+	Policy.nTrashRetentionDays = 30;
+
+	REQUIRE(Policy.nPreviewLines == 3);
+}
+
 TEST_CASE("CAP-PL-005 storage policy loads typed fields after migration and rejects invalid rows",
 	"[W3-settings-bus-status][WTL-CAP-PL-005]")
 {

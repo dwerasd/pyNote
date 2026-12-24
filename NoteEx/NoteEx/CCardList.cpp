@@ -1515,6 +1515,22 @@ void C_CARD_LIST::OnProjectionChanged()
 	if (m_TooltipHider) { m_TooltipHider(); }
 }
 
+void C_CARD_LIST::OnModelReset()
+{
+	// Qt 는 modelReset 에서 선택 모델과 영속 인덱스(현재·Shift 기준)를 비우고 currentIndexSet
+	// 도 내린다 - 그래서 다음 비마우스 포커스 진입이 다시 행 0 을 현재로 잡는다
+	// (실측 probes/w4_followup_qt_selection_paths.log).
+	if (m_pProjection)
+	{
+		m_pProjection->SetSelectedCardIds({});
+		m_pProjection->SetCurrentCardId(std::nullopt);
+	}
+	m_bCurrentObserved = false;
+	m_sAnchorCardId.reset();
+	m_ShiftBase.clear();
+	this->OnProjectionChanged();
+}
+
 std::size_t C_CARD_LIST::RowCount() const noexcept
 {
 	return(m_pProjection ? m_pProjection->RowCount() : 0);

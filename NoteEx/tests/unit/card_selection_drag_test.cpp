@@ -93,4 +93,20 @@ TEST_CASE("WTL-W2-0028",SELECTION_TAGS("WTL-W2-0028"))
 	auto p=projection();p.SelectVisibleCard("multi-1",domain::E_CARD_SELECTION_INTENT::Replace);REQUIRE(p.MoveCurrentBy(1));REQUIRE(p.RowForCard(*p.CurrentCardId())==1);REQUIRE(p.SelectedCardIds()==std::vector<std::string>{"multi-2"});emit("WTL-W2-0028","row=1|current="+*p.CurrentCardId()+"|selected="+selection(p));
 }
 
+TEST_CASE("다중 선택을 끌 때 고른 카드가 없으면 현재 카드를 고르지 않는다","[core][domain][card-selection]")
+{
+	// 원본 card_stream.py:154~179. 실측 probes/w4_followup_qt_selection_paths.log 의 "끄기: 0장".
+	auto none=projection();none.SetMultiSelectionEnabled(true);none.SetCurrentCardId("multi-2");REQUIRE(none.SelectedCardIds().empty());
+	none.SetMultiSelectionEnabled(false);
+	REQUIRE(none.SelectionMode()==domain::E_CARD_SELECTION_MODE::Single);REQUIRE(none.SelectedCardIds().empty());REQUIRE(none.CurrentCardId()==std::optional<std::string>("multi-2"));
+}
+
+TEST_CASE("다중 선택을 끌 때 고른 카드가 한 장이면 다른 행에 있는 현재 카드를 옮기지 않는다","[core][domain][card-selection]")
+{
+	// 원본 card_stream.py:154~179. 실측 probes/w4_followup_qt_selection_paths.log 의 "끄기: 1장".
+	auto one=projection();one.SetMultiSelectionEnabled(true);REQUIRE(one.SelectVisibleCard("multi-3",domain::E_CARD_SELECTION_INTENT::Replace));one.SetCurrentCardId("multi-5");
+	one.SetMultiSelectionEnabled(false);
+	REQUIRE(one.SelectionMode()==domain::E_CARD_SELECTION_MODE::Single);REQUIRE(one.SelectedCardIds()==std::vector<std::string>{"multi-3"});REQUIRE(one.CurrentCardId()==std::optional<std::string>("multi-5"));
+}
+
 #undef SELECTION_TAGS

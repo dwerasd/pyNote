@@ -357,6 +357,9 @@ public:
 
 	// 프로젝션 행 집합이 바뀐 뒤 호출한다 - 내용 높이·스크롤 클램프·스크롤바를 다시 잡는다.
 	void OnProjectionChanged();
+	// 원본이 모델을 리셋하는 갱신(set_cards·정렬·출처 필터) 뒤에 OnProjectionChanged 대신
+	// 부른다. 선택·현재·Shift 기준을 버린다 - 스크롤과 선택 모드는 그대로다.
+	void OnModelReset();
 
 	// 묶인 프로젝션(Bind 전에는 nullptr). 페이지 수준 시험이 선택을 읽는 관측 seam 이다.
 	const pynote::core::domain::C_CARD_LIST_PROJECTION* Projection() const noexcept

@@ -1026,10 +1026,11 @@ TEST_CASE("W4 document page hosts NoteExCardList with LB compatible messages and
 	REQUIRE(Reopened.CardList().ScrollOffsetDip() == nExpectedOffset);
 	REQUIRE(::SendMessageW(Reopened.CardListHwnd(), LB_GETCURSEL, 0, 0) == 0);
 
-	// 부분 갱신 관측 계약(결정 5 의 S1 몫): 새로 읽어도 스크롤·선택이 그대로다.
+	// 부분 갱신 관측 계약(결정 5 의 S1 몫): 새로 읽어도 스크롤은 그대로다. 현재 행은 원본
+	// refresh() 의 모델 리셋과 같이 비워진다(실측 probes/w4_followup_qt_selection_paths.log).
 	REQUIRE(Reopened.Refresh());
 	REQUIRE(Reopened.CardList().ScrollOffsetDip() == nExpectedOffset);
-	REQUIRE(::SendMessageW(Reopened.CardListHwnd(), LB_GETCURSEL, 0, 0) == 0);
+	REQUIRE(::SendMessageW(Reopened.CardListHwnd(), LB_GETCURSEL, 0, 0) == LB_ERR);
 }
 
 TEST_CASE("W4 preview line count boundaries one and one hundred keep height and index arithmetic",

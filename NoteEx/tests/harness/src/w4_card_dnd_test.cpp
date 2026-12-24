@@ -1131,9 +1131,9 @@ TEST_CASE("PLAN-W4-0004 context delete soft deletes without confirmation and can
 	pynote::harness::drain_messages();
 
 	REQUIRE(Fixture.m_nDragDeletePrompts == 0);
-	// 복원 반쪽(선언 치환): 네이티브에는 복원 서비스가 없고 복원 UI 는 W7 이다. 원본의
-	// restore_card + refresh 왕복 대신 "하드가 아니라 소프트로 지워졌다" 를 단언한다 -
-	// 그것이 원본 복원이 기대는 전제다. 재진입 조건 = W7 복원 UI.
+	// 복원 반쪽(선언 치환): 복원 서비스(C_CARD_SERVICE::RestoreCard)는 있고 복원 UI 는 아직
+	// 없다(W7). 원본의 restore_card + refresh 왕복 대신 "하드가 아니라 소프트로 지워졌다" 를
+	// 단언한다 - 그것이 원본 복원이 기대는 전제다. 재진입 조건 = W7 복원 UI.
 	REQUIRE(Fixture.CardSoftDeleted(sTarget));
 	REQUIRE(Fixture.RowCount() == 1);
 	REQUIRE(Fixture.CardId(0) == sSibling);
@@ -1781,6 +1781,55 @@ TEST_CASE("PLAN-W4-0015 connected card deletion focuses empty editor", "[W4-dnd]
 	REQUIRE_FALSE(Fixture.Page().HasSession());
 	REQUIRE(Fixture.EditorText().empty());
 	REQUIRE(Fixture.CardSoftDeleted(sFirst));
+}
+
+TEST_CASE("W4 dropped card move and drag delete leave no selection for a following delete",
+	"[W4-dnd]")
+{
+	// 원본 _move_card·_delete_dragged_card 는 refresh() 로 끝나 선택·현재가 비워진다
+	// (실측 probes/w4_followup_qt_selection_paths.log).
+	C_PAGE_FIXTURE Fixture(domain::E_CARD_LIST_SORT_MODE::Position);
+	Fixture.Page().SetMultiSelectionEnabled(true);
+	Fixture.CreateCards(4);
+	Fixture.m_bForbidPrompts = true;
+	C_CARD_LIST& List = Fixture.List();
+	const HWND hList = Fixture.ListHwnd();
+	POINT DropPoint{ 10, List.ViewportHeightDip() - 4 };
+	List.SetDragRunner([&](IDataObject* _pData, IDropSource*, DWORD, DWORD* _pEffect) -> HRESULT
+		{
+			REQUIRE(drive_drop(List.DropTargetForTest(), hList, _pData, DropPoint).AllMove());
+			*_pEffect = DROPEFFECT_MOVE;
+			return(DRAGDROP_S_DROP);
+		});
+
+	// (1) 고른 두 장 가운데 하나를 문서 끝으로 끌어 옮긴다.
+	send_click(hList, Fixture.RowPoint(0));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(List.Projection()->SelectedCardIds().size() == 2);
+	const std::string sMoved = Fixture.CardId(1);
+	gesture(hList, Fixture.RowPoint(1));
+	pynote::harness::drain_messages();
+	REQUIRE(Fixture.CardId(3) == sMoved);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	REQUIRE_FALSE(List.Projection()->CurrentCardId().has_value());
+	REQUIRE(List.Projection()->MultiSelectionEnabled());
+	::SendMessageW(hList, WM_KEYDOWN, VK_DELETE, 1);
+	REQUIRE(Fixture.RowCount() == 4);
+
+	// (2) 고른 두 장 가운데 하나를 삭제 영역에 떨어뜨린다 - 남은 한 장도 선택이 풀린다.
+	send_click(hList, Fixture.RowPoint(0));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(List.Projection()->SelectedCardIds().size() == 2);
+	const std::string sDeleted = Fixture.CardId(1);
+	DropPoint = Fixture.ZoneCentre();
+	gesture(hList, Fixture.RowPoint(1));
+	pynote::harness::drain_messages();
+	REQUIRE(Fixture.CardSoftDeleted(sDeleted));
+	REQUIRE(Fixture.RowCount() == 3);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	REQUIRE_FALSE(List.Projection()->CurrentCardId().has_value());
+	::SendMessageW(hList, WM_KEYDOWN, VK_DELETE, 1);
+	REQUIRE(Fixture.RowCount() == 3);
 }
 
 // ---------------------------------------------------------------------------

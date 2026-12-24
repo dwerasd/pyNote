@@ -72,7 +72,7 @@ namespace pynote::shell
 	{
 		std::int64_t nDraftIdleMs{ 0 };
 		std::string  sSplitPolicy;
-		std::int64_t nPreviewLines{ 0 };
+		std::int64_t nPreviewLines{ 3 };
 		double       dBackupIntervalHours{ 0.0 };
 		std::int64_t nTrashRetentionDays{ 0 };
 	};

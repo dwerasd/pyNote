@@ -1750,6 +1750,136 @@ TEST_CASE("W4 enter opens current card and delete trashes every selected card",
 }
 
 // ---------------------------------------------------------------------------
+// 군 E — 목록 갱신 뒤의 선택·현재 행(실측 probes/w4_followup_qt_selection_paths.log)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("W4 list refresh clears selection and current row but keeps scroll and selection mode",
+	"[W4-select]")
+{
+	// 원본 DocumentPage.refresh() 는 모델을 리셋한다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(30);
+	Page.SetMultiSelectionEnabled(true);
+	List.SetCurrentRow(12);
+	send_click(hList, Fixture.RowPoint(11), MK_CONTROL);
+	REQUIRE(List.Projection()->SelectedCardIds().size() == 2);
+	const int nScroll = List.ScrollOffsetDip();
+	REQUIRE(nScroll > 0);
+
+	// 다른 창이 카드를 넣고 이 창이 통지를 받아 목록을 다시 읽은 것과 같다.
+	Fixture.CreateCards(1);
+	REQUIRE(List.RowCount() == 31);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	REQUIRE_FALSE(List.Projection()->CurrentCardId().has_value());
+	REQUIRE(List.ScrollOffsetDip() == nScroll);
+	REQUIRE(List.Projection()->SelectionMode() == domain::E_CARD_SELECTION_MODE::Extended);
+
+	// 이어지는 Delete 는 어떤 카드도 휴지통으로 보내지 않는다.
+	send_key(hList, VK_DELETE);
+	REQUIRE(List.RowCount() == 31);
+
+	// Shift 기준도 사라졌다 - 누른 행 한 장만 고른다.
+	send_click(hList, Fixture.RowPoint(9), MK_SHIFT);
+	const domain::S_CARD* pPressed = List.Projection()->CardAt(9);
+	REQUIRE(pPressed != nullptr);
+	REQUIRE(List.Projection()->SelectedCardIds() == std::vector<std::string>{ pPressed->sId });
+
+	// 리셋 뒤 비마우스 포커스 진입은 선택 없이 행 0 을 현재로 잡는다. 창 활성화 때마다 도는
+	// 다중 선택 끄기도 그 행을 고르지 않으므로 Delete 는 여전히 무동작이다.
+	REQUIRE(Page.Refresh());
+	::SetFocus(Page.EditorHwnd());
+	::SetFocus(hList);
+	REQUIRE(::SendMessageW(hList, LB_GETCURSEL, 0, 0) == 0);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	Page.SetMultiSelectionEnabled(false);
+	REQUIRE(::SendMessageW(hList, LB_GETCURSEL, 0, 0) == 0);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	send_key(hList, VK_DELETE);
+	REQUIRE(List.RowCount() == 31);
+}
+
+TEST_CASE("W4 deleting cards leaves no selection or current row even when one card fails",
+	"[W4-select]")
+{
+	// 원본 _delete_cards 는 성공과 실패 모두 refresh() 로 끝난다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(4);
+	Page.SetMultiSelectionEnabled(true);
+
+	// (1) 성공: 고른 카드는 행 0, 현재는 선택을 푼 행 1 이다.
+	send_click(hList, Fixture.RowPoint(0));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(List.Projection()->SelectedCardIds().size() == 1);
+	REQUIRE(::SendMessageW(hList, LB_GETCURSEL, 0, 0) == 1);
+	const std::string sDeleted = List.Projection()->SelectedCardIds().front();
+	send_key(hList, VK_DELETE);
+	REQUIRE(Fixture.CardDeleted(sDeleted));
+	REQUIRE(List.RowCount() == 3);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	REQUIRE_FALSE(List.Projection()->CurrentCardId().has_value());
+
+	// (2) 둘째 카드에서 실패: 지워지지 않은 카드의 선택도 남지 않는다.
+	send_click(hList, Fixture.RowPoint(0));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	send_click(hList, Fixture.RowPoint(2), MK_CONTROL);
+	REQUIRE(List.Projection()->SelectedCardIds().size() == 3);
+	const std::string sFirst = List.Projection()->SelectedCardIds().front();
+	REQUIRE_FALSE(Page.DeleteCards({ sFirst, "missing-card" }));
+	REQUIRE(Fixture.CardDeleted(sFirst));
+	REQUIRE(List.RowCount() == 2);
+	REQUIRE(List.Projection()->SelectedCardIds().empty());
+	REQUIRE_FALSE(List.Projection()->CurrentCardId().has_value());
+}
+
+TEST_CASE("W4 typing saving and opening keep the selection and current row", "[W4-select]")
+{
+	// 원본의 더티 표시(dataChanged)·저장(update_card)·열기는 모델을 리셋하지 않는다.
+	C_PAGE_FIXTURE Fixture;
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	C_CARD_LIST& List = Page.CardList();
+	const HWND hList = Page.CardListHwnd();
+	Fixture.CreateCards(5);
+	Page.SetMultiSelectionEnabled(true);
+	send_click(hList, Fixture.RowPoint(3));
+	send_click(hList, Fixture.RowPoint(1), MK_CONTROL);
+	REQUIRE(Page.HasSession());
+	const std::optional<std::string> sCurrent = List.Projection()->CurrentCardId();
+	REQUIRE(sCurrent.has_value());
+	const std::vector<std::string> Selected = List.Projection()->SelectedCardIds();
+	REQUIRE(Selected.size() == 2);
+	const std::string sEdited = Selected.back();
+	REQUIRE(List.Projection()->RowForCard(sEdited) == std::optional<std::size_t>(3));
+	// 저장하면 고친 카드가 맨 위로 올라와 행 순서가 바뀐다 - 장수와 구성원으로 비교한다.
+	const auto same_selection = [&]()
+		{
+			const std::vector<std::string>& Now = List.Projection()->SelectedCardIds();
+			return(std::is_permutation(Now.begin(), Now.end(), Selected.begin(), Selected.end()));
+		};
+
+	::SendMessageW(Page.EditorHwnd(), WM_CHAR, static_cast<WPARAM>(L'a'), 1);
+	REQUIRE(List.Projection()->IsCardDirty(sEdited));
+	REQUIRE(same_selection());
+	REQUIRE(List.Projection()->CurrentCardId() == sCurrent);
+
+	REQUIRE(Page.Save());
+	REQUIRE(List.Projection()->RowForCard(sEdited) == std::optional<std::size_t>(0));
+	REQUIRE(same_selection());
+	REQUIRE(List.Projection()->CurrentCardId() == sCurrent);
+
+	send_key(hList, VK_RETURN);
+	REQUIRE(::GetFocus() == Page.EditorHwnd());
+	REQUIRE(same_selection());
+	REQUIRE(List.Projection()->CurrentCardId() == sCurrent);
+}
+
+// ---------------------------------------------------------------------------
 // 군 F — 목록 포커스 명령과 빈 영역 클릭의 편집기 처분
 // ---------------------------------------------------------------------------
 

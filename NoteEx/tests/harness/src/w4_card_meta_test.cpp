@@ -671,16 +671,17 @@ TEST_CASE("W4 sort combo selection change sets the core sort mode cancels pendin
 	// 타이머 발화까지 미룬다), "바뀌지 않는다" 의 기준선은 이 무장 *뒤* 값이다.
 	send_wheel(Page.CardListHwnd(), -WHEEL_DELTA);
 	REQUIRE(Page.CardList().PendingBrowseCardId().has_value());
-	const std::string sCurrentBefore = *Page.CardList().Projection()->CurrentCardId();
-	const std::vector<std::string> SelectedBefore = Page.CardList().Projection()->SelectedCardIds();
+	REQUIRE(Page.CardList().Projection()->CurrentCardId().has_value());
+	REQUIRE(Page.CardList().Projection()->SelectedCardIds().size() == 1);
 	const int nScrollBefore = Page.CardList().ScrollOffsetDip();
 
 	// 실질 전이 - Capture(index 2).
 	send_combo_selection(Fixture.ListHostHwnd(), Page.SortComboHwnd(), IDC_DOCUMENT_SORT_COMBO, 2);
 	REQUIRE(Page.CardList().Projection()->SortMode() == domain::E_CARD_LIST_SORT_MODE::Capture);
-	// 정렬 모드 전이는 보이는 카드 집합을 바꾸지 않는다 - 현재·선택은 그대로다.
-	REQUIRE(Page.CardList().Projection()->CurrentCardId() == sCurrentBefore);
-	REQUIRE(Page.CardList().Projection()->SelectedCardIds() == SelectedBefore);
+	// 원본의 정렬 변경은 모델을 리셋해 현재·선택을 비우고 스크롤만 남긴다
+	// (실측 probes/w4_followup_qt_selection_paths.log).
+	REQUIRE_FALSE(Page.CardList().Projection()->CurrentCardId().has_value());
+	REQUIRE(Page.CardList().Projection()->SelectedCardIds().empty());
 	REQUIRE(Page.CardList().ScrollOffsetDip() == nScrollBefore);
 	// 취소됐다.
 	REQUIRE_FALSE(Page.CardList().PendingBrowseCardId().has_value());
@@ -848,6 +849,38 @@ TEST_CASE("W4 reveal card does not clear an active source filter or move the cur
 	// 보이는 카드 - 성공하고 현재가 옮겨간다.
 	REQUIRE(Page.RevealCard(sPaste));
 	REQUIRE(Page.CardList().Projection()->CurrentCardId() == sPaste);
+}
+
+TEST_CASE("W4 source filter change clears the selection and a new card hidden by the filter keeps it",
+	"[W4-meta][WTL-CAP-FI-057]")
+{
+	// 실측 probes/w4_followup_qt_selection_paths.log 의 "출처 필터 변경"·"첫 입력으로 새 카드, 필터에 가림".
+	C_META_PAGE_FIXTURE Fixture;
+	Fixture.CreateCardWithSource(domain::E_CAPTURE_OPERATION_SOURCE::Typing, L"타이핑 카드");
+	const std::string sPaste = Fixture.CreateCardWithSource(
+		domain::E_CAPTURE_OPERATION_SOURCE::Paste, L"붙여넣기 카드");
+	C_DOCUMENT_PAGE& Page = Fixture.Page();
+	const domain::C_CARD_LIST_PROJECTION* pProjection = Page.CardList().Projection();
+	Page.CardList().SetCurrentRow(*pProjection->RowForCard(sPaste));
+	REQUIRE(pProjection->SelectedCardIds() == std::vector<std::string>{ sPaste });
+
+	// 고른 카드가 그대로 보이는 필터(붙여넣기)로 바꿔도 선택·현재는 비워진다.
+	send_combo_selection(Fixture.ListHostHwnd(), Page.SourceFilterHwnd(),
+		IDC_DOCUMENT_SOURCE_FILTER, 2);
+	REQUIRE(pProjection->RowForCard(sPaste).has_value());
+	REQUIRE(pProjection->SelectedCardIds().empty());
+	REQUIRE_FALSE(pProjection->CurrentCardId().has_value());
+	::SendMessageW(Page.CardListHwnd(), WM_KEYDOWN, VK_DELETE, 1);
+	REQUIRE_FALSE(Fixture.CardSoftDeleted(sPaste));
+
+	// 첫 입력으로 만든 카드가 필터에 가리면 원본 reveal_card 는 기존 선택·현재를 그대로 둔다.
+	Page.CardList().SetCurrentRow(0);
+	REQUIRE_FALSE(Page.HasSession());
+	::SendMessageW(Page.EditorHwnd(), WM_CHAR, static_cast<WPARAM>(L'a'), 1);
+	REQUIRE(Page.HasSession());
+	REQUIRE(pProjection->RowCount() == 1);
+	REQUIRE(pProjection->SelectedCardIds() == std::vector<std::string>{ sPaste });
+	REQUIRE(pProjection->CurrentCardId() == sPaste);
 }
 
 TEST_CASE("W4 history mode hides the sort filter and trash strip and restores them on return to "
