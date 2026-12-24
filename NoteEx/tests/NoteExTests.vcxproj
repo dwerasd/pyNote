@@ -209,6 +209,7 @@
 	<ClCompile Include="..\NoteEx\CHistoryView.cpp" />
 	<ClCompile Include="harness\src\w7_history_view_test.cpp" />
 	<ClCompile Include="harness\src\w5_editor_surface_test.cpp" />
+	<ClCompile Include="harness\src\w5_gesture_test.cpp" />
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">
       <!-- 상류 원본이라 경고를 손대지 않는다. -->
       <WarningLevel>TurnOffAllWarnings</WarningLevel>

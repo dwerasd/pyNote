@@ -85,6 +85,16 @@ public:
 	pynote::core::application::E_LEAVE_RESULT CanLeave();
 	// 승인 + 세션 해제 + 편집면 비움 + 목록 포커스(원본 request_close - Back/Esc 경로).
 	pynote::core::application::E_LEAVE_RESULT RequestLeave();
+	// 원본 request_close(card_editor.py) - 사용자 닫기 조작(Esc·Alt+Left·마우스 뒤로·빈 영역 클릭·
+	// 카드 목록 명령)의 자리다. 거부·승인 어느 쪽이든 끝나면 포커스는 편집면이다.
+	pynote::core::application::E_LEAVE_RESULT CloseEditor();
+	// 원본 _focus_card_list(main_window.py) - back_action 과 card_list_action 의 공통 처분. 이력
+	// 화면이거나 연결된 카드가 없으면 목록 포커스, 아니면 편집기 닫기다.
+	void BackToList();
+	// 원본 focus_editor - 카드 화면으로 돌아가 단일 편집면에 키보드 포커스를 둔다.
+	void FocusEditor();
+	// 원본 open_card(document_page.py) - 검색 결과 등 바깥 요청의 열기. 이 문서의 살아 있는 카드만 연다.
+	bool OpenCard(const std::string& _sCardId);
 	bool PersistState(const std::optional<std::pair<int, int>>& _SplitSizesDip);
 	bool Cleanup();
 	void Layout();

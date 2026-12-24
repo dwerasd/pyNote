@@ -21,6 +21,7 @@
 #include "pynote/core/storage/repositories.h"
 
 #include "CChangeBus.h"
+#include "CDocumentListShell.h"
 
 #include <CommCtrl.h>
 
@@ -260,6 +261,14 @@ struct C_DOCUMENT_PAGE::S_STATE
 	// 클릭의 열기(C_CARD_LIST::OpenKeepsSelection)만 넘긴다.
 	bool open_card(const std::string& _sCardId, bool _bReplaceEditor, bool _bReveal = true)
 	{
+		// 원본 can_leave_editor: 조합 중에는 다른 카드로 갈아타지 않는다 - 연결 전 빈 편집면의
+		// 조합도 같다. 같은 카드 다시 열기는 떠나는 것이 아니고, 본문을 바꾸지 않는 연결
+		// (_bReplaceEditor=false)은 첫 입력이 만든 카드를 잇는 자리라 지난다.
+		if (_bReplaceEditor && this->composing_() && !(sDraftId && sCurrentCardId == _sCardId))
+		{
+			::SetFocus(hEditor);
+			return(false);
+		}
 		// 같은 카드를 다시 여는 것도 "열기" 다 - 원본은 이 경우에도 card_connected 를 다시 emit 해
 		// (card_editor.py:192~196) _card_connected -> reveal_card -> cancel_pending_browse 로
 		// 잔여 각이 0 이 된다. 이 갈래는 refresh_cards() 도 아래 명시 취소도 지나가지 않으므로
@@ -375,6 +384,9 @@ struct C_DOCUMENT_PAGE::S_STATE
 			if (Captured.sConnectedCardId) { this->notify_change(); }
 		}
 		if (!sDraftId) { return; }
+		// 원본 inputMethodEvent 는 본문을 반영하기 전에 조합 상태를 알린다. 조합 중 붙여넣기로 방금
+		// 연결된 초안도 여기서 조합 상태를 넘겨받는다(원본 _connect_pending_card 의 was_composing).
+		this->sync_composing_();
 		const auto Updated = pDraftCoordinator->UpdateSession(*sDraftId, sText, nCursor, bPaste);
 		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return; }
 		if (sCurrentCardId)
@@ -389,6 +401,69 @@ struct C_DOCUMENT_PAGE::S_STATE
 			Projection->SetCardDirty(*sCurrentCardId, bDirty);
 			if (bWasDirty != bDirty) { CardList.NotifyCardDirtyChanged(*sCurrentCardId); }
 		}
+	}
+
+	// ---- 닫기 조작·조합 중 이탈 거부(W5 S4·S2) ----
+	// 조합 상태의 원천은 편집면이다. Cleanup 뒤에는 hEditor 가 비어 조합 중이 아니다.
+	bool composing_() const
+	{
+		return(hEditor && Editor.IsComposing());
+	}
+
+	// 원본 set_ime_composing 자리 - 저장 거부와 idle 보호 취소는 코디네이터가 소유한다.
+	void sync_composing_()
+	{
+		if (sDraftId) { pDraftCoordinator->SetImeComposing(*sDraftId, this->composing_()); }
+	}
+
+	// 원본 protect_now 의 저장 절반이다. 조합 거부는 호출부(Protect)가 먼저 본다.
+	bool protect_draft_()
+	{
+		if (!sDraftId) { return(true); }
+		const auto Session = pDraftCoordinator->Session(*sDraftId);
+		if (!Session || !Session->bDirty) { return(true); }
+		const auto Result = pDraftCoordinator->ProtectNow(*sDraftId);
+		return(Result.eOutcome == app::E_DRAFT_OUTCOME::Ok || Result.eOutcome == app::E_DRAFT_OUTCOME::NoOp);
+	}
+
+	// 원본 _restore_focus_after_close·_focus_editor_slot: 지금 한 번, 다음 틱에 한 번 더 둔다.
+	void focus_editor_now_and_later_()
+	{
+		const HWND hTarget = hEditor;
+		::SetFocus(hTarget);
+		CardList.PostDeferred([hTarget]() { ::SetFocus(hTarget); });
+	}
+
+	// 원본 show_cards: 이력 화면에서 카드 화면으로 돌아온다. 포커스는 옮기지 않는다.
+	void show_cards_()
+	{
+		::ShowWindow(hHistory, SW_HIDE);
+		::ShowWindow(CardList.m_hWnd, SW_SHOW);
+		// S5: 이력 화면에서 카드 화면으로 돌아오면 스트립도 함께 되돌아온다(spec §3.1.4).
+		::ShowWindow(hSortCombo, SW_SHOW);
+		::ShowWindow(hSourceFilter, SW_SHOW);
+		::ShowWindow(hTrashButton, SW_SHOW);
+	}
+
+	// 편집면에 얹는 페이지 몫이다 - 마우스 뒤로 버튼(원본 mousePressEvent)과 조합 상태의 전달
+	// (원본 inputMethodEvent). 컨트롤은 건드리지 않는다. 연결된 카드가 없거나 조합 중이면 뒤로
+	// 버튼은 기본 처리에 맡긴다(원본 _closes_by_shortcut).
+	static LRESULT CALLBACK EditorSubclass(
+		HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
+		UINT_PTR _nId, DWORD_PTR _nReference)
+	{
+		auto* pState = reinterpret_cast<S_STATE*>(_nReference);
+		if (_uMessage == WM_NCDESTROY) { ::RemoveWindowSubclass(_hWnd, &S_STATE::EditorSubclass, _nId); }
+		else if (_uMessage == WM_XBUTTONDOWN && GET_XBUTTON_WPARAM(_wParam) == XBUTTON1 &&
+			pState->sDraftId && !pState->composing_())
+		{
+			pState->pOwner->CloseEditor();
+			return(TRUE);
+		}
+		const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
+		// 조합 글자만 바뀌는 메시지는 본문 변경 통지가 없으므로 컨트롤이 처리한 뒤 여기서 넘긴다.
+		if (_uMessage == WM_IME_COMPOSITION || _uMessage == WM_IME_ENDCOMPOSITION) { pState->sync_composing_(); }
+		return(nResult);
 	}
 
 	// hListHost 는 CMain 이 만들고 여러 문서를 거쳐 재사용하는 장수 pane 이다 - 페이지가
@@ -587,6 +662,13 @@ bool C_DOCUMENT_PAGE::Init(
 		this->Cleanup();
 		return(false);
 	}
+	// 창이 부서질 때(WM_NCDESTROY) 스스로 걷힌다.
+	if (!::SetWindowSubclass(State.hEditor, &S_STATE::EditorSubclass, 3,
+		reinterpret_cast<DWORD_PTR>(&State)))
+	{
+		this->Cleanup();
+		return(false);
+	}
 	// 항목 순서는 부록 A-1/A-2 그대로다(index = enum order, 기본 선택은 둘 다 0).
 	for (const wchar_t* pItem : { L"최근 활동순", L"현재 문서 순서", L"최초 기록 순서" })
 	{
@@ -773,15 +855,16 @@ bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 
 bool C_DOCUMENT_PAGE::Protect()
 {
-	if (!m_pState->sDraftId) { return(true); }
-	const auto Session = m_pState->pDraftCoordinator->Session(*m_pState->sDraftId);
-	if (!Session || !Session->bDirty) { return(true); }
-	const auto Result = m_pState->pDraftCoordinator->ProtectNow(*m_pState->sDraftId);
-	return(Result.eOutcome == app::E_DRAFT_OUTCOME::Ok || Result.eOutcome == app::E_DRAFT_OUTCOME::NoOp);
+	// 원본 protect_now·_protect_empty_surface: 조합 중에는 쓰지 않으며 보호 성공이 아니다.
+	if (m_pState->composing_()) { return(false); }
+	return(m_pState->protect_draft_());
 }
 
 app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 {
+	// 원본 can_leave_editor: 조합 중이면 더티 여부와 무관하게 대화상자 없이 거부한다. 연결 전 빈
+	// 편집면의 조합도 같다(_protect_empty_surface).
+	if (m_pState->composing_()) { return(app::E_LEAVE_RESULT::Denied); }
 	if (!m_pState->sDraftId) { return(app::E_LEAVE_RESULT::ApprovedClean); }
 	const std::string sDraftId = *m_pState->sDraftId;
 	const auto Session = m_pState->pDraftCoordinator->Session(sDraftId);
@@ -877,7 +960,9 @@ bool C_DOCUMENT_PAGE::Cleanup()
 	// 정리 중의 편집 통지(조합 확정 등)가 놓이는 세션에 닿지 않게 먼저 뗀다. 지금까지의
 	// 변경은 이미 모두 반영돼 있어 Protect 는 현재 초안을 본다.
 	m_pState->Editor.SetContentChangedHandler({});
-	bool bOk = this->Protect();
+	// 정리는 거부할 수 없다 - 남은 조합은 창과 함께 버려지고 확정된 본문은 보호한다.
+	if (m_pState->sDraftId) { m_pState->pDraftCoordinator->SetImeComposing(*m_pState->sDraftId, false); }
+	bool bOk = m_pState->protect_draft_();
 	if (m_pState->sDraftId)
 	{
 		const auto Released = m_pState->pDraftCoordinator->ReleaseSession(*m_pState->sDraftId);
@@ -970,19 +1055,51 @@ bool C_DOCUMENT_PAGE::MultiSelectionEnabled() const
 bool C_DOCUMENT_PAGE::OnEmptyAreaClicked()
 {
 	auto& State = *m_pState;
-	const HWND hEditor = State.hEditor;
 	if (!State.sDraftId)
 	{
 		// 빈 편집면에서는 닫기 게이트를 돌리지 않는다. 목록 press 가 가져간 포커스만 되돌린다.
-		::SetFocus(hEditor);
-		State.CardList.PostDeferred([hEditor]() { ::SetFocus(hEditor); });
+		State.focus_editor_now_and_later_();
 		return(true);
 	}
+	// 원본은 거부돼도 편집면 포커스를 확정한다.
+	return(this->CloseEditor() != app::E_LEAVE_RESULT::Denied);
+}
+
+app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CloseEditor()
+{
 	const auto Result = this->RequestLeave();
-	// 원본은 거부돼도 편집면 포커스를 확정한다(거부 경로는 CanLeave 안에서 이미 되돌렸다).
-	::SetFocus(hEditor);
-	State.CardList.PostDeferred([hEditor]() { ::SetFocus(hEditor); });
-	return(Result != app::E_LEAVE_RESULT::Denied);
+	m_pState->focus_editor_now_and_later_();
+	return(Result);
+}
+
+void C_DOCUMENT_PAGE::BackToList()
+{
+	if (pynote::shell::ResolveCardListCommand(this->IsHistoryVisible(), this->HasSession()) ==
+		pynote::shell::E_CARD_LIST_COMMAND::RequestLeave)
+	{
+		this->CloseEditor();
+		return;
+	}
+	this->FocusCardList();
+}
+
+void C_DOCUMENT_PAGE::FocusEditor()
+{
+	m_pState->show_cards_();
+	::SetFocus(m_pState->hEditor);
+}
+
+bool C_DOCUMENT_PAGE::OpenCard(const std::string& _sCardId)
+{
+	auto& State = *m_pState;
+	if (State.bCleaned) { return(false); }
+	domain::S_CARD Card;
+	if (State.pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
+		Card.sDocumentId != State.sDocumentId || Card.nDeletedAtUs) { return(false); }
+	// 원본 open_card: show_cards -> reveal_card -> _open_card. 여는 것이 거부돼도 앞의 둘은 남는다.
+	State.show_cards_();
+	this->RevealCard(_sCardId);
+	return(State.open_card(_sCardId, true));
 }
 
 bool C_DOCUMENT_PAGE::DeleteCards(const std::vector<std::string>& _CardIds)
@@ -1171,12 +1288,7 @@ bool C_DOCUMENT_PAGE::Refresh()
 
 void C_DOCUMENT_PAGE::FocusCardList()
 {
-	::ShowWindow(m_pState->hHistory, SW_HIDE);
-	::ShowWindow(m_pState->CardList.m_hWnd, SW_SHOW);
-	// S5: 이력 화면에서 카드 화면으로 돌아오면 스트립도 함께 되돌아온다(spec §3.1.4).
-	::ShowWindow(m_pState->hSortCombo, SW_SHOW);
-	::ShowWindow(m_pState->hSourceFilter, SW_SHOW);
-	::ShowWindow(m_pState->hTrashButton, SW_SHOW);
+	m_pState->show_cards_();
 	::SetFocus(m_pState->CardList.m_hWnd);
 }
 

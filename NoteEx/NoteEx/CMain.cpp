@@ -604,6 +604,9 @@ LRESULT C_MAIN::OnActivate(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 	{
 		const HWND hFocus = ::GetFocus();
 		if (hFocus && ::IsChild(this->m_hWnd, hFocus)) { m_hLastFocus = hFocus; }
+		// 원본 protect_open_pages_quietly(main_window.py event WindowDeactivate): 대화상자 없이 초안만
+		// 보호한다. 조합 중이면 아무것도 쓰지 않고, 비활성화는 막지 않는다.
+		m_DocumentPage.Protect();
 	}
 	_bHandled = FALSE;
 	return(0);
@@ -706,18 +709,8 @@ LRESULT C_MAIN::OnReplace(WORD, WORD, HWND, BOOL&)
 
 LRESULT C_MAIN::OnCardList(WORD, WORD, HWND, BOOL&)
 {
-	// 원본 _focus_card_list: 편집기가 입력기 자리를 차지하고 있으면 "목록으로 돌아가기" 는
-	// 곧 편집기 닫기다(RequestLeave 는 승인되면 끝에서 목록 포커스로 간다 - W3 계약).
-	switch (pynote::shell::ResolveCardListCommand(
-		m_DocumentPage.IsHistoryVisible(), m_DocumentPage.HasSession()))
-	{
-	case pynote::shell::E_CARD_LIST_COMMAND::RequestLeave:
-		m_DocumentPage.RequestLeave();
-		break;
-	default:
-		m_DocumentPage.FocusCardList();
-		break;
-	}
+	// 원본 card_list_action -> _focus_card_list.
+	m_DocumentPage.BackToList();
 	return(0);
 }
 
@@ -729,7 +722,8 @@ LRESULT C_MAIN::OnHistory(WORD, WORD, HWND, BOOL&)
 
 LRESULT C_MAIN::OnBack(WORD, WORD, HWND, BOOL&)
 {
-	m_DocumentPage.RequestLeave();
+	// 원본 back_action(Esc·Alt+Left) -> _focus_card_list. 카드 목록 명령과 같은 처분이다.
+	m_DocumentPage.BackToList();
 	return(0);
 }
 

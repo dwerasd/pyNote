@@ -429,6 +429,9 @@
 	<ClCompile Include="harness\src\w5_editor_surface_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="harness\src\w5_gesture_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">
       <Filter>third_party</Filter>
     </ClCompile>
