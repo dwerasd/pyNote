@@ -305,11 +305,27 @@ TEST_CASE("PLAN-W3-0026 runtime menu accelerators and modeless search are wired"
 	REQUIRE(menu_contains(hMenu, IDM_IMPORT_TEXT, &bEnabled)); REQUIRE(bEnabled);
 	REQUIRE(menu_contains(hMenu, IDM_CREATE_BACKUP, &bEnabled)); REQUIRE(bEnabled);
 	const auto Table = shell::RuntimeAccelerators();
-	REQUIRE(Table.size() == 11);
+	// 원본 _create_actions 의 단축키(main_window.py:807~888). 찾기·바꾸기는 원본 편집면의 키 처리다.
+	const auto assigned = [&](BYTE _nModifiers, WORD _nKey)
+	{
+		WORD nCommand = 0;
+		for (const ACCEL& Entry : Table)
+		{
+			if (Entry.fVirt == (_nModifiers | FVIRTKEY) && Entry.key == _nKey) { nCommand = Entry.cmd; }
+		}
+		return(nCommand);
+	};
+	REQUIRE(Table.size() == 16);
 	REQUIRE(Table[0].cmd == IDM_NEW_WINDOW);
 	REQUIRE(Table[2].cmd == IDM_GLOBAL_SEARCH);
 	REQUIRE(Table[3].cmd == IDM_SAVE_CARD);
 	REQUIRE(Table[8].cmd == IDM_BACK);
+	REQUIRE(assigned(FCONTROL, 'N') == IDM_NEW_DOCUMENT);
+	REQUIRE(assigned(FCONTROL | FSHIFT, 'O') == IDM_DOCUMENT_LIST);
+	REQUIRE(assigned(FCONTROL | FSHIFT, 'I') == IDM_IMPORT_TEXT);
+	REQUIRE(assigned(FCONTROL | FSHIFT, 'E') == IDM_EXPORT_TEXT);
+	REQUIRE(assigned(FCONTROL | FALT, 'B') == IDM_CREATE_BACKUP);
+	REQUIRE(assigned(FCONTROL | FALT, 'R') == IDM_RESTORE_BACKUP);
 	HACCEL hAccelerator = ::CreateAcceleratorTableW(
 		const_cast<LPACCEL>(Table.data()), static_cast<int>(Table.size()));
 	REQUIRE(hAccelerator != nullptr);

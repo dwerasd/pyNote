@@ -44,13 +44,13 @@ HMENU pynote::shell::CreateRuntimeMenu()
 	if (!hRoot || !hWindow || !hFile || !hEdit || !hView || !hHelp) { goto failed; }
 	if (!append(hWindow, MF_STRING, IDM_NEW_WINDOW, L"새 창\tCtrl+Shift+N") ||
 		!append(hFile, MF_STRING, IDM_NEW_DOCUMENT, L"새 문서\tCtrl+N") ||
-		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+O") ||
+		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+Shift+O") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
-		!append(hFile, MF_STRING, IDM_IMPORT_TEXT, L"파일 가져오기…") ||
-		!append(hFile, MF_STRING, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…") ||
+		!append(hFile, MF_STRING, IDM_IMPORT_TEXT, L"파일 가져오기…\tCtrl+Shift+I") ||
+		!append(hFile, MF_STRING, IDM_EXPORT_TEXT, L"TXT/Markdown 내보내기…\tCtrl+Shift+E") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
-		!append(hFile, MF_STRING, IDM_CREATE_BACKUP, L"DB 백업 만들기…") ||
-		!append(hFile, MF_STRING, IDM_RESTORE_BACKUP, L"DB 백업을 파일로 복원…") ||
+		!append(hFile, MF_STRING, IDM_CREATE_BACKUP, L"DB 백업 만들기…\tCtrl+Alt+B") ||
+		!append(hFile, MF_STRING, IDM_RESTORE_BACKUP, L"DB 백업을 파일로 복원…\tCtrl+Alt+R") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_STRING, IDM_EXIT, L"끝내기") ||
 		!append(hEdit, MF_STRING, IDM_SAVE_CARD, L"저장\tCtrl+S") ||
@@ -64,7 +64,7 @@ HMENU pynote::shell::CreateRuntimeMenu()
 		!append(hView, MF_STRING, IDM_CARD_LIST, L"카드 목록\tCtrl+Shift+P") ||
 		!append(hView, MF_STRING, IDM_HISTORY, L"변경 이력\tCtrl+Shift+H") ||
 		// 원본 보기 메뉴 차례(main_window.py:931~936): 카드 목록, 변경 이력, 다중 선택, 줄바꿈, 집중.
-		// 원본 액션에 단축키가 없으므로 액셀러레이터 표(11개)도 그대로다.
+		// 다중 선택과 줄바꿈은 원본 액션에 단축키가 없다.
 		!append(hView, MF_STRING | MF_UNCHECKED, IDM_MULTI_SELECTION, L"카드 다중 선택") ||
 		!append(hView, MF_STRING | MF_CHECKED, IDM_EDITOR_WRAP, L"편집기 줄 바꿈 표시") ||
 		!append(hView, MF_STRING | MF_UNCHECKED, IDM_FOCUS_MODE, L"집중 모드\tF11") ||
@@ -95,7 +95,7 @@ std::vector<ACCEL> pynote::shell::RuntimeAccelerators()
 {
 	return {
 		{ FCONTROL | FSHIFT | FVIRTKEY, 'N', IDM_NEW_WINDOW },
-		{ FCONTROL | FVIRTKEY, 'O', IDM_DOCUMENT_LIST },
+		{ FCONTROL | FSHIFT | FVIRTKEY, 'O', IDM_DOCUMENT_LIST },
 		{ FCONTROL | FVIRTKEY, 'P', IDM_GLOBAL_SEARCH },
 		{ FCONTROL | FVIRTKEY, 'S', IDM_SAVE_CARD },
 		{ FCONTROL | FVIRTKEY, 'F', IDM_FIND },
@@ -105,6 +105,11 @@ std::vector<ACCEL> pynote::shell::RuntimeAccelerators()
 		{ FALT | FVIRTKEY, VK_LEFT, IDM_BACK },
 		{ FVIRTKEY, VK_ESCAPE, IDM_BACK },
 		{ FVIRTKEY, VK_F11, IDM_FOCUS_MODE },
+		{ FCONTROL | FVIRTKEY, 'N', IDM_NEW_DOCUMENT },
+		{ FCONTROL | FSHIFT | FVIRTKEY, 'I', IDM_IMPORT_TEXT },
+		{ FCONTROL | FSHIFT | FVIRTKEY, 'E', IDM_EXPORT_TEXT },
+		{ FCONTROL | FALT | FVIRTKEY, 'B', IDM_CREATE_BACKUP },
+		{ FCONTROL | FALT | FVIRTKEY, 'R', IDM_RESTORE_BACKUP },
 	};
 }
 
