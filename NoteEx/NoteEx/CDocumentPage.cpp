@@ -100,17 +100,6 @@ namespace
 			std::chrono::system_clock::now().time_since_epoch()).count());
 	}
 
-	// 원본 HistoryService 의 id_factory 기본값 str(uuid.uuid4()) 와 같은 모양이다.
-	std::string new_uuid()
-	{
-		GUID Id{};
-		wchar_t Text[39]{};
-		if (FAILED(::CoCreateGuid(&Id)) || !::StringFromGUID2(Id, Text, 39)) { return(std::string{}); }
-		std::wstring sId(Text + 1, 36);
-		::CharLowerBuffW(sId.data(), static_cast<DWORD>(sId.size()));
-		return(utf8(std::move(sId)));
-	}
-
 	// 파일 오류 문구는 UTF-8 이 아닐 수 있다(core·platform 의 좁은 리터럴은 CP949).
 	std::wstring error_text(const std::string& _sValue)
 	{
@@ -192,6 +181,16 @@ namespace
 	constexpr int FOOTER_HEIGHT_DIP = 26;
 	constexpr int FOOTER_SPACING_DIP = 6;
 	constexpr int FOOTER_GAP_DIP = 2;
+}
+
+std::string NewUuid()
+{
+	GUID Id{};
+	wchar_t Text[39]{};
+	if (FAILED(::CoCreateGuid(&Id)) || !::StringFromGUID2(Id, Text, 39)) { return(std::string{}); }
+	std::wstring sId(Text + 1, 36);
+	::CharLowerBuffW(sId.data(), static_cast<DWORD>(sId.size()));
+	return(utf8(std::move(sId)));
 }
 
 struct C_DOCUMENT_PAGE::S_STATE
@@ -1425,7 +1424,7 @@ bool C_DOCUMENT_PAGE::Init(
 		0, 0, 1, 1, _hListHost,
 		reinterpret_cast<HMENU>(IDC_DOCUMENT_TRASH_BUTTON), _hInstance, nullptr);
 	// 원본은 작업 화면 전체를 이력 화면으로 바꾼다 - 두 pane 의 공통 부모 아래에 둔다.
-	State.HistoryService = std::make_unique<app::C_HISTORY_SERVICE>(_Database, _Repositories, &now_us, &new_uuid);
+	State.HistoryService = std::make_unique<app::C_HISTORY_SERVICE>(_Database, _Repositories, &now_us, &NewUuid);
 	// pane 이 각각 최상위 창인 구성(공통 부모 없음)에는 이력 화면을 두지 않는다.
 	const HWND hCommon = ::GetParent(_hListHost);
 	const bool bHistory = !hCommon || State.History.Create(_hInstance, hCommon, *State.HistoryService, _Database);

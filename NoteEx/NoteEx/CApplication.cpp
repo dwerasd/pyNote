@@ -385,7 +385,6 @@ struct CApplication::S_STATE : CMessageFilter
 	bool bMessageFilterRegistered{ false };
 	bool bGeometryMigrationAttempted{ false };
 	bool bMaintenanceTimerActive{ false };
-	std::uint64_t nIdentitySequence{ 1 };
 	struct S_DRAFT_TIMER
 	{
 		std::string sDraftId;
@@ -542,12 +541,6 @@ struct CApplication::S_STATE : CMessageFilter
 			hAccelerator) ? TRUE : FALSE);
 	}
 
-	std::string make_identity(const char* _pszPrefix)
-	{
-		return(std::string(_pszPrefix) + "-" + std::to_string(::GetCurrentProcessId()) + "-" +
-			std::to_string(::GetTickCount64()) + "-" + std::to_string(nIdentitySequence++));
-	}
-
 	bool validate_policy()
 	{
 		constexpr char SQL[] = R"SQL(
@@ -616,7 +609,7 @@ struct CApplication::S_STATE : CMessageFilter
 		Repositories = std::make_unique<pynote::core::storage::C_REPOSITORIES>(Database);
 		CardService = std::make_unique<pynote::core::application::C_CARD_SERVICE>(
 			Database, *Repositories, ParagraphParser, []() { return(now_us()); },
-			[this]() { return(this->make_identity("card-data")); });
+			&NewUuid);
 		DraftStore = std::make_unique<pynote::core::application::C_REPOSITORY_DRAFT_STORE>(
 			Database, *Repositories);
 		DraftCoordinator = std::make_unique<pynote::core::application::C_DRAFT_COORDINATOR>(
@@ -626,7 +619,7 @@ struct CApplication::S_STATE : CMessageFilter
 				: pynote::core::application::DraftClock(&steady_now_us),
 			Services.DraftPerformanceClockNs ? Services.DraftPerformanceClockNs
 				: pynote::core::application::DraftClock(&steady_now_ns),
-			[this]() { return(this->make_identity("draft")); }, pynote::core::storage::TextHash,
+			&NewUuid, pynote::core::storage::TextHash,
 			[this](const auto& _Command) { this->on_draft_scheduled(_Command); },
 			[this](const auto& _Event) { this->on_draft_protected(_Event); },
 			[this](const auto& _Event) { this->on_draft_failed(_Event); },
@@ -635,7 +628,7 @@ struct CApplication::S_STATE : CMessageFilter
 		DraftCoordinator->SetLogSink(&write_draft_log);
 		SaveCoordinator = std::make_unique<pynote::core::application::C_SAVE_COORDINATOR>(
 			Database, *Repositories, *DraftCoordinator, []() { return(now_us()); },
-			[this]() { return(this->make_identity("revision-event")); });
+			&NewUuid);
 		return(true);
 	}
 
@@ -747,7 +740,7 @@ struct CApplication::S_STATE : CMessageFilter
 	{
 		pynote::core::application::C_DOCUMENT_SERVICE DocumentService(
 			Database, *Repositories, []() { return(now_us()); },
-			[this]() { return(this->make_identity("document")); });
+			&NewUuid);
 		pynote::core::domain::S_DOCUMENT Document;
 		if (DocumentService.CreateDocument(std::nullopt, &Document) !=
 			pynote::core::application::E_DOCUMENT_RESULT::Ok) { return(false); }
@@ -858,7 +851,7 @@ struct CApplication::S_STATE : CMessageFilter
 			if (!this->create_document(&sCreatedId, &sCreatedTitle)) { return(false); }
 			DocumentId = std::move(sCreatedId);
 		}
-		const std::string sWorkspaceId = this->make_identity("window");
+		const std::string sWorkspaceId = NewUuid();
 		pynote::core::domain::S_WORKSPACE_WINDOW Saved;
 		if (Repositories->SaveWorkspaceWindow(sWorkspaceId, { *DocumentId }, DocumentId, &Saved) !=
 			pynote::core::storage::E_REPO_RESULT::Ok)
@@ -1920,7 +1913,7 @@ bool CApplication::InitializeDocumentList(
 	{
 		m_pState->DocumentService = std::make_unique<pynote::core::application::C_DOCUMENT_SERVICE>(
 			m_pState->Database, *m_pState->Repositories, []() { return(now_us()); },
-			[State = m_pState.get()]() { return(State->make_identity("document")); });
+			&NewUuid);
 	}
 	pynote::shell::S_DOCUMENT_NAVIGATOR_CONTEXT Context;
 	Context.pDatabase = &m_pState->Database;

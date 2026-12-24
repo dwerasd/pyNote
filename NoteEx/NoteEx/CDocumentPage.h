@@ -45,6 +45,9 @@ class C_CARD_TRASH_DIALOG;
 struct S_CARD_LIST_DISPLAY;
 namespace d2d { class C_D2D_DEVICE; class C_D2D_BRUSH_CACHE; class C_D2D_TEXT; }
 
+// 원본의 id 기본값 str(uuid.uuid4()) 와 같은 모양의 새 식별자다.
+std::string NewUuid();
+
 class C_DOCUMENT_PAGE final
 {
 public:
