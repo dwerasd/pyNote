@@ -494,11 +494,15 @@ struct C_DOCUMENT_PAGE::S_STATE
 	{
 		auto* pState = reinterpret_cast<S_STATE*>(_nReference);
 		if (_uMessage == WM_NCDESTROY) { ::RemoveWindowSubclass(_hWnd, &S_STATE::EditorSubclass, _nId); }
-		else if (_uMessage == WM_XBUTTONDOWN && GET_XBUTTON_WPARAM(_wParam) == XBUTTON1 &&
-			pState->sDraftId && !pState->composing_())
+		else if (_uMessage == WM_XBUTTONDOWN)
 		{
-			pState->pOwner->CloseEditor();
-			return(TRUE);
+			// 원본은 단추를 가리기 전에 누름 자체가 편집면에 클릭 포커스를 준다.
+			::SetFocus(_hWnd);
+			if (GET_XBUTTON_WPARAM(_wParam) == XBUTTON1 && pState->sDraftId && !pState->composing_())
+			{
+				pState->pOwner->CloseEditor();
+				return(TRUE);
+			}
 		}
 		const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
 		// 조합 글자만 바뀌는 메시지는 본문 변경 통지가 없으므로 컨트롤이 처리한 뒤 여기서 넘긴다.
@@ -1226,10 +1230,13 @@ bool C_DOCUMENT_PAGE::OpenCard(const std::string& _sCardId)
 	if (State.bCleaned) { return(false); }
 	domain::S_CARD Card;
 	if (State.pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
-		Card.sDocumentId != State.sDocumentId || Card.nDeletedAtUs) { return(false); }
+		Card.sDocumentId != State.sDocumentId) { return(false); }
 	// 원본 open_card: show_cards -> reveal_card -> _open_card. 여는 것이 거부돼도 앞의 둘은 남는다.
 	State.show_cards_();
 	this->RevealCard(_sCardId);
+	// 삭제 카드는 원본 card_editor.open_card 가 지금 카드를 닫기 전에 거절한다.
+	// CEILING: 원본의 "카드 열기 실패" 알림은 W7 오류 알림 몫이다 - 여기서는 false 만 돌린다.
+	if (Card.nDeletedAtUs) { return(false); }
 	return(State.open_card(_sCardId, true));
 }
 

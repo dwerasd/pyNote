@@ -590,6 +590,42 @@ TEST_CASE("W5 uia text ranges move and compare by character word line and docume
 	REQUIRE(Log == Expected);
 }
 
+// 대응 원본 없음. ITextRangeProvider::Move 계약 - 옮기지 못하면 글자가 있는 범위도 그대로 둔다.
+TEST_CASE("W5 uia move that moves nothing leaves the range unchanged", "[W5-a11y]")
+{
+	std::vector<std::string> Log;
+	const S_UIA_RUN Run = run_uia(false,
+		[&](C_EDITOR_WINDOW& _Window) { _Window.Editor.LoadText(L"abc\ndefg", 0); },
+		[&](const S_UIA& _Uia)
+		{
+			CComPtr<IUIAutomationTextPattern> pText;
+			_Uia.pElement->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pText));
+			if (!pText) { Log.push_back("텍스트 패턴 없음"); return; }
+			CComPtr<IUIAutomationTextRange> pDocument;
+			pText->get_DocumentRange(&pDocument);
+			CComPtr<IUIAutomationTextRange> pRange;
+			pDocument->Clone(&pRange);
+			int nMoved = 99;
+			const auto say = [&]()
+			{
+				Log.push_back(std::to_string(nMoved) + " " + describe(pRange, pDocument));
+				nMoved = 99;
+			};
+			pRange->ExpandToEnclosingUnit(TextUnit_Line);
+			pRange->Move(TextUnit_Line, 1, &nMoved); say();
+			pRange->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 1, &nMoved);
+			// 마지막 줄의 일부 - 뒤로 갈 줄이 없다.
+			pRange->Move(TextUnit_Line, 1, &nMoved); say();
+			pRange->Move(TextUnit_Line, -1, &nMoved); say();
+			pRange->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -1, &nMoved);
+			// 첫 줄의 일부 - 앞으로 갈 줄이 없다.
+			pRange->Move(TextUnit_Line, -1, &nMoved); say();
+		});
+	require_ran(Run);
+	const std::vector<std::string> Expected{ "1 4,8 defg", "0 5,8 efg", "-1 0,4 " + esc(L"abc\n"), "0 0,3 abc" };
+	REQUIRE(Log == Expected);
+}
+
 // 대응 원본 없음. 좌표·사각형·스크롤은 원본 UIA 제공자의 RangeFromPoint·GetBoundingRectangles·ScrollIntoView 다.
 TEST_CASE("W5 uia maps points and rectangles through the drawn layout", "[W5-a11y]")
 {
@@ -661,8 +697,9 @@ TEST_CASE("W5 uia maps points and rectangles through the drawn layout", "[W5-a11
 	REQUIRE(std::abs(Bottom[1] - (First[1] + (nPageLines - 1) * fLine)) <= 1.5);
 }
 
-// 대응 원본 없음. 원본은 Qt 가 글 변경·선택 변경·초점 사건을 낸다.
-TEST_CASE("W5 uia raises text changed selection changed and focus events", "[W5-a11y]")
+// 대응 원본 없음. 원본은 Qt 가 글 변경·선택 변경 사건을 낸다. 초점 사건은 Windows 도 스스로 내므로
+// 여기서 제품의 것으로 주장하지 않는다(처리기 등록 성공만 본다).
+TEST_CASE("W5 uia raises text changed and selection changed events", "[W5-a11y]")
 {
 	HRESULT hText = E_FAIL;
 	HRESULT hSelection = E_FAIL;
@@ -671,7 +708,6 @@ TEST_CASE("W5 uia raises text changed selection changed and focus events", "[W5-
 	bool bTyped = false;
 	bool bLoadedText = false;
 	bool bLoadedSelection = false;
-	bool bFocused = false;
 	const S_UIA_RUN Run = run_uia(false,
 		[&](C_EDITOR_WINDOW& _Window) { _Window.Editor.LoadText(L"abc", 0); },
 		[&](const S_UIA& _Uia)
@@ -696,11 +732,6 @@ TEST_CASE("W5 uia raises text changed selection changed and focus events", "[W5-
 			::SendMessageW(_Uia.hEditor, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"fresh"));
 			bLoadedText = wait_above(pEvents->nText, nText);
 			bLoadedSelection = wait_above(pEvents->nSelection, nSelection);
-			::SendMessageW(_Uia.hHost, HOST_FOCUS_SELF, 0, 0);
-			::Sleep(300);
-			nBefore = pEvents->nFocus;
-			::SendMessageW(_Uia.hHost, HOST_FOCUS_EDITOR, 0, 0);
-			bFocused = wait_above(pEvents->nFocus, nBefore);
 			_Uia.pAutomation->RemoveAllEventHandlers();
 		});
 	require_ran(Run);
@@ -711,7 +742,6 @@ TEST_CASE("W5 uia raises text changed selection changed and focus events", "[W5-
 	REQUIRE(bTyped);
 	REQUIRE(bLoadedText);
 	REQUIRE(bLoadedSelection);
-	REQUIRE(bFocused);
 }
 
 // 대응 원본 없음. 창이 사라진 뒤에도 클라이언트가 든 참조가 죽은 편집기를 건드리지 않아야 한다.
@@ -777,7 +807,7 @@ TEST_CASE("W5 uia reports a disabled editor and refuses to set its value", "[W5-
 }
 
 // 대응 원본 없음. 원본은 Qt 6.9.1 입력 컨텍스트의 reconvertString 이 낱말을 고른다.
-TEST_CASE("W5 reconversion offers the adjacent word and replaces exactly that range in one step", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion offers the adjacent word and replaces exactly that range in one step", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open());
@@ -832,7 +862,7 @@ TEST_CASE("W5 reconversion offers the adjacent word and replaces exactly that ra
 }
 
 // 대응 원본 없음. 선택이 있으면 그 선택이 대상이다(원본 Qt 는 선택을 무시한다 - 보고한 차이).
-TEST_CASE("W5 reconversion keeps a selected syllable as the target and accepts a direct result", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion keeps a selected syllable as the target and accepts a direct result", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open());
@@ -858,7 +888,7 @@ TEST_CASE("W5 reconversion keeps a selected syllable as the target and accepts a
 }
 
 // 대응 원본 없음. 줄 것이 없거나 버퍼가 작으면 0 이고 아무것도 바꾸지 않는다.
-TEST_CASE("W5 reconversion refuses an empty paragraph a composition a short buffer and a stale reply", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion refuses an empty paragraph a composition a short buffer and a stale reply", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open());
@@ -896,7 +926,7 @@ TEST_CASE("W5 reconversion refuses an empty paragraph a composition a short buff
 }
 
 // 대응 원본 없음. 대리 쌍을 쪼개지 않고, 아주 긴 문단은 대상 앞뒤 1024 단위만 싣는다.
-TEST_CASE("W5 reconversion never splits a surrogate pair and windows a very long paragraph", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion never splits a surrogate pair and windows a very long paragraph", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open());
@@ -952,7 +982,7 @@ TEST_CASE("W5 reconversion never splits a surrogate pair and windows a very long
 }
 
 // 대응 원본 없음. 원본은 문맥 공급·글자 위치 요청에 답하지 않는다(IMM32 편집 컨트롤의 관례를 따른다).
-TEST_CASE("W5 reconversion feeds the paragraph and reports composition character positions", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion feeds the paragraph and reports composition character positions", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open(true));
@@ -1007,7 +1037,7 @@ TEST_CASE("W5 reconversion feeds the paragraph and reports composition character
 }
 
 // 대응 원본 없음. 재변환 조합은 대상 자리에 겹쳐 보이고 본문은 확정 전까지 그대로다.
-TEST_CASE("W5 reconversion composition is shown in place of the target text", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion composition is shown in place of the target text", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	C_EDITOR_WINDOW Fresh;
@@ -1038,7 +1068,7 @@ TEST_CASE("W5 reconversion composition is shown in place of the target text", "[
 }
 
 // 대응 원본 없음. 취소와 원문 그대로인 확정은 흔적을 남기지 않고, 그 뒤의 선택은 보통 선택이다.
-TEST_CASE("W5 reconversion leaves no step on cancel or an unchanged result and then ends", "[W5-a11y][WTL-CAP-TI-004]")
+TEST_CASE("W5 reconversion leaves no step on cancel or an unchanged result and then ends", "[W5-a11y]")
 {
 	C_EDITOR_WINDOW Window;
 	REQUIRE(Window.Open());
@@ -1083,4 +1113,105 @@ TEST_CASE("W5 reconversion leaves no step on cancel or an unchanged result and t
 	begin();
 	::SendMessageW(hEditor, EM_SETSEL, 0, 2);
 	require_plain_selection();
+}
+
+// 대응 원본 없음. IME 는 END 를 확정보다 먼저 보내기도 한다 - 원문 그대로면 여전히 흔적이 없다.
+TEST_CASE("W5 reconversion an unchanged result after the composition ended leaves no step", "[W5-a11y]")
+{
+	C_EDITOR_WINDOW Window;
+	REQUIRE(Window.Open());
+	const HWND hEditor = Window.Hwnd();
+	const std::wstring sText = L"한글 x";
+	const std::pair<std::size_t, std::size_t> Word{ 0, 2 };
+	const auto begin = [&]()
+	{
+		Window.Editor.LoadText(sText, 2);
+		Window.Seen.clear();
+		request(hEditor, IMR_RECONVERTSTRING);
+		REQUIRE(Window.Selection() == Word);
+		Window.Start();
+		Window.Preedit(L"漢字");
+		Window.End();
+	};
+
+	// 다시 하기 단계를 하나 남겨 둔다.
+	Window.Editor.LoadText(sText, 4);
+	::SendMessageW(hEditor, WM_CHAR, L'z', 1);
+	REQUIRE(Window.Editor.Undo());
+	Window.Editor.SetCursorPosition(2);
+	Window.Seen.clear();
+	request(hEditor, IMR_RECONVERTSTRING);
+	Window.Start();
+	Window.Preedit(L"漢字");
+	Window.End();
+	Window.Commit(L"한글");
+	REQUIRE(Window.Text() == esc(sText));
+	REQUIRE(Window.Seen.empty());
+	REQUIRE(Window.Selection() == std::pair<std::size_t, std::size_t>{ 2, 2 });
+	REQUIRE_FALSE(Window.Editor.Undo());
+	REQUIRE(Window.Editor.Redo());
+	REQUIRE(Window.Text() == esc(sText + L"z"));
+
+	// 다른 글자의 확정은 END 뒤에도 그 낱말을 한 단계로 바꾼다.
+	begin();
+	Window.Commit(L"韓");
+	REQUIRE(Window.Text() == esc(L"韓 x"));
+	REQUIRE(Window.Seen == std::vector<E_TEXT_INPUT_SOURCE>{ E_TEXT_INPUT_SOURCE::Typing });
+	REQUIRE(Window.Editor.Undo());
+	REQUIRE(Window.Text() == esc(sText));
+
+	// 취소로 끝난 뒤의 새 조합은 선택 위의 보통 입력이다.
+	begin();
+	Window.Seen.clear();
+	Window.Start();
+	Window.Commit(L"한글");
+	REQUIRE(Window.Seen == std::vector<E_TEXT_INPUT_SOURCE>{ E_TEXT_INPUT_SOURCE::Typing });
+
+	// 다시 고른 선택도 보통 선택이다.
+	begin();
+	::SendMessageW(hEditor, EM_SETSEL, 0, 2);
+	Window.Seen.clear();
+	Window.Commit(L"한글");
+	REQUIRE(Window.Seen == std::vector<E_TEXT_INPUT_SOURCE>{ E_TEXT_INPUT_SOURCE::Typing });
+}
+
+// 대응 원본 없음. 조합 글자가 뜨기 전이나 확정이 오기 전의 재변환도 본문을 바꾸면 버린다.
+TEST_CASE("W5 reconversion pending when another body loads is cancelled and its late result is dropped", "[W5-a11y]")
+{
+	C_EDITOR_WINDOW Window;
+	REQUIRE(Window.Open());
+	const HWND hEditor = Window.Hwnd();
+	std::vector<DWORD> Requests;
+	Window.Editor.SetImeNotifier([&Requests](HWND, DWORD _nIndex) { Requests.push_back(_nIndex); });
+	for (const bool bEnded : { false, true })
+	{
+		CAPTURE(bEnded);
+		Window.Editor.LoadText(L"한글 x", 2);
+		Requests.clear();
+		request(hEditor, IMR_RECONVERTSTRING);
+		if (bEnded)
+		{
+			Window.Start();
+			Window.Preedit(L"漢字");
+			Window.End();
+		}
+		Window.Editor.LoadText(L"새 본문", 0);
+		REQUIRE(Requests == std::vector<DWORD>{ CPS_CANCEL });
+		Window.Seen.clear();
+		Window.Commit(L"漢字");
+		REQUIRE(Window.Text() == esc(L"새 본문"));
+		REQUIRE(Window.Seen.empty());
+		// 다음 조합은 보통대로 들어간다.
+		Window.Start();
+		Window.Commit(L"가");
+		REQUIRE(Window.Text() == esc(L"가새 본문"));
+	}
+
+	// 새 재변환 요청의 확정은 조합 시작 없이 와도 받는다.
+	Window.Editor.LoadText(L"한글", 2);
+	request(hEditor, IMR_RECONVERTSTRING);
+	Window.Editor.LoadText(L"두글", 2);
+	request(hEditor, IMR_RECONVERTSTRING);
+	Window.Commit(L"漢");
+	REQUIRE(Window.Text() == esc(L"漢"));
 }

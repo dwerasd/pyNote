@@ -310,6 +310,8 @@ namespace
 			std::size_t nAt = bRange ? unit_start(*pEditor, eUnit, m_nStart) : m_nStart;
 			// 글자가 있는 범위는 문서 끝(빈 단위)으로 가지 않는다.
 			*_pMoved = step_boundaries(*pEditor, eUnit, &nAt, _nCount, bRange ? nLength - 1 : nLength);
+			// 옮기지 못하면 범위를 그대로 둔다(ITextRangeProvider::Move 계약).
+			if (*_pMoved == 0) { return(S_OK); }
 			m_nStart = nAt;
 			m_nEnd = bRange ? boundary_after(*pEditor, eUnit, nAt) : nAt;
 			return(S_OK);

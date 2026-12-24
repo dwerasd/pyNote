@@ -410,6 +410,10 @@ private:
 	bool m_bCancellingIme{ false };
 	// 선택이 IME 재변환 대상이다. 조합이 그 선택을 먼저 지우지 않고 확정이 한 번에 바꾼다.
 	bool m_bReconverting{ false };
+	// 재변환 조합이 END 로 닫혔고 확정이 아직 뒤따를 수 있다.
+	bool m_bReconvertEnded{ false };
+	// 본문을 바꾸며 버린 재변환의 늦은 조합 메시지를 다음 조합·재변환 요청까지 버린다.
+	bool m_bDropLateIme{ false };
 	// 마지막으로 IME 에 넘긴 문자열의 본문 위치.
 	std::size_t m_nReconvertBase{ 0 };
 

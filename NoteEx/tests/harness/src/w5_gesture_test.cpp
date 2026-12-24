@@ -1,8 +1,9 @@
 ﻿// W5 S4 [W5-gesture] 와 S2 [W5-ime-leave] 의 페이지 절반 - 닫기 조작, 닫은 뒤 포커스, 조합 중 이탈 거부.
 // 원본 대조 정본은 ui/document_page.py, ui/editor/card_editor.py, ui/main_window.py 다.
-// CMain 은 이 시험 프로젝트에 없다 - 창 단축키는 실제 액셀러레이터 표를 시험 창에 걸고, 시험 창이
-// CMain 과 같은 처분(IDM_BACK·IDM_CARD_LIST -> BackToList)을 대신한다. CMain 의 WM_ACTIVATE 보호는
-// 여기서 닿지 않는다. 실입력은 만들지 않고 모든 조작은 시험 창 자신에게 보내는 메시지다.
+// 창 단축키는 실제 액셀러레이터 표를 시험 창에 걸고, 시험 창이 CMain 과 같은 처분(IDM_BACK·
+// IDM_CARD_LIST -> BackToList)을 대신한다. 실제 C_MAIN 의 명령 결선은 w5_app_command_test.cpp 가 본다.
+// CMain 의 WM_ACTIVATE 보호는 여기서 닿지 않는다. 실입력은 만들지 않고 모든 조작은 시험 창 자신에게
+// 보내는 메시지다.
 #include <catch_amalgamated.hpp>
 
 #include "CCardList.h"
@@ -358,11 +359,14 @@ namespace
 			pynote::harness::drain_messages();
 		}
 
-		void MouseBack(WORD _nButton = XBUTTON1)
+		// 돌려주는 값은 누름의 결과다 - 참이면 닫기 조작으로 받았고 0 이면 기본 처리다.
+		LRESULT MouseBack(WORD _nButton = XBUTTON1)
 		{
-			::SendMessageW(this->Editor(), WM_XBUTTONDOWN, MAKEWPARAM(0, _nButton), MAKELPARAM(10, 10));
+			const LRESULT nPress =
+				::SendMessageW(this->Editor(), WM_XBUTTONDOWN, MAKEWPARAM(0, _nButton), MAKELPARAM(10, 10));
 			::SendMessageW(this->Editor(), WM_XBUTTONUP, MAKEWPARAM(0, _nButton), MAKELPARAM(10, 10));
 			pynote::harness::drain_messages();
+			return(nPress);
 		}
 
 		// 제품과 같은 프레임 라우팅(사전 번역 -> 액셀러레이터)에 키 하나를 넣는다.
@@ -521,10 +525,14 @@ TEST_CASE("PLAN-W5-0007 back button without a session is left to default handlin
 	"[W5-gesture][PLAN-W5-0007][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
-	// 닫기가 돌았다면 포커스가 편집면으로 옮겨 가므로, 목록에 둔 포커스가 그대로면 기본 처리다.
+	// 원본은 누름 자체가 편집면에 클릭 포커스를 준다 - 이어지는 타이핑은 편집면에 들어간다.
 	::SetFocus(Fixture.List());
-	Fixture.MouseBack();
-	REQUIRE(::GetFocus() == Fixture.List());
+	REQUIRE(Fixture.MouseBack() == 0);
+	REQUIRE(::GetFocus() == Fixture.Editor());
+	// 닫기가 돌았다면 목록 포커스 단계가 이력 화면을 걷으므로, 이력 화면이 그대로면 기본 처리다.
+	Fixture.Page().ShowHistory();
+	REQUIRE(Fixture.MouseBack() == 0);
+	REQUIRE(Fixture.Page().IsHistoryVisible());
 	REQUIRE_FALSE(Fixture.Page().HasSession());
 	REQUIRE(Fixture.Prompts() == 0);
 	REQUIRE(::IsWindowVisible(Fixture.Editor()));
@@ -604,8 +612,8 @@ TEST_CASE("W5 gesture back action closes the editor and keep editing keeps it",
 }
 
 // 대응 원본: tests/ui/test_editor_split_and_last_tab.py::test_back_action_without_session_focuses_card_list
-TEST_CASE("PLAN-W5-0019 back action without a session focuses the card list",
-	"[W5-gesture][PLAN-W5-0019][WTL-CAP-FI-097]")
+TEST_CASE("W5 gesture escape accelerator on an unopened card list focuses the list",
+	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
 	Fixture.CreateCard("unopened card");
@@ -775,8 +783,8 @@ TEST_CASE("PLAN-W5-0040 connected mouse back close focuses the editor",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_connected_close_paths_focus_editor (escape-action)
-TEST_CASE("PLAN-W5-0041 connected escape action close focuses the editor",
-	"[W5-gesture][PLAN-W5-0041][WTL-CAP-FI-097]")
+TEST_CASE("W5 gesture escape accelerator closes a connected card onto the editor",
+	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
 	Fixture.Paste(L"escape-action");
@@ -786,8 +794,8 @@ TEST_CASE("PLAN-W5-0041 connected escape action close focuses the editor",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_connected_close_paths_focus_editor (alt-left-action)
-TEST_CASE("PLAN-W5-0042 connected Alt Left action close focuses the editor",
-	"[W5-gesture][PLAN-W5-0042][WTL-CAP-FI-097]")
+TEST_CASE("W5 gesture alt left accelerator closes a connected card onto the editor",
+	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
 	Fixture.Paste(L"alt-left-action");
@@ -797,8 +805,8 @@ TEST_CASE("PLAN-W5-0042 connected Alt Left action close focuses the editor",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_empty_surface_list_actions_focus_list (escape-action)
-TEST_CASE("PLAN-W5-0043 empty surface escape action focuses the list",
-	"[W5-gesture][PLAN-W5-0043][WTL-CAP-FI-097]")
+TEST_CASE("W5 gesture escape accelerator on the empty surface reaches the card list",
+	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
 	::SetFocus(Fixture.Editor());
@@ -807,8 +815,8 @@ TEST_CASE("PLAN-W5-0043 empty surface escape action focuses the list",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_empty_surface_list_actions_focus_list (card-list-action)
-TEST_CASE("PLAN-W5-0044 empty surface card list action focuses the list",
-	"[W5-gesture][PLAN-W5-0044][WTL-CAP-FI-097]")
+TEST_CASE("W5 gesture card list accelerator on the empty surface reaches the card list",
+	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
 	::SetFocus(Fixture.Editor());
@@ -854,8 +862,8 @@ TEST_CASE("W5 gesture keep editing at the leave prompt restores editor focus",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_clean_connected_preedit_blocks_every_leave_entrypoint (escape)
-TEST_CASE("PLAN-W5-0050 clean connected preedit blocks the escape leave",
-	"[W5-ime-leave][PLAN-W5-0050][WTL-CAP-TI-004]")
+TEST_CASE("W5 ime leave escape accelerator leaves a clean connected preedit in place",
+	"[W5-ime-leave][WTL-CAP-TI-004]")
 {
 	C_GESTURE_PAGE Fixture;
 	const S_PREEDIT_BASE Base = start_clean_preedit(Fixture);
@@ -911,10 +919,10 @@ TEST_CASE("W5 ime leave composing preedit refuses approval protection and destru
 	REQUIRE_FALSE(Fixture.Card(sOtherCardId).nDeletedAtUs);
 	REQUIRE_FALSE(Fixture.Page().Save());
 	REQUIRE(Fixture.Page().HasSaveFailed());
-	// 뒤로 버튼은 조합 중에는 기본 처리다(원본 _closes_by_shortcut) - 포커스를 건드리지 않는다.
-	::SetFocus(Fixture.List());
-	Fixture.MouseBack();
-	REQUIRE(::GetFocus() == Fixture.List());
+	// 뒤로 버튼은 조합 중에는 기본 처리다(원본 _closes_by_shortcut) - 닫기가 돌지 않는다.
+	Fixture.Page().ShowHistory();
+	REQUIRE(Fixture.MouseBack() == 0);
+	REQUIRE(Fixture.Page().IsHistoryVisible());
 	require_preedit_held(Fixture, Base);
 }
 
@@ -1037,7 +1045,8 @@ TEST_CASE("W5 gesture the single editable surface survives open resize and close
 	require_surface();
 }
 
-// 대응 원본: src/pynote/ui/document_page.py open_card 의 문서·생존 검사 - 대응 원본 없음.
+// 대응 원본 없음. document_page.py open_card 가 먼저 거절하는 것은 없는 카드와 다른 문서의 카드뿐이고,
+// 삭제 카드는 카드 화면으로 돌아와 행을 드러낸 뒤 card_editor.open_card 가 거절한다.
 TEST_CASE("W5 gesture outside open refuses a card of another document or a deleted card",
 	"[W5-gesture][WTL-CAP-TI-023]")
 {
@@ -1049,4 +1058,27 @@ TEST_CASE("W5 gesture outside open refuses a card of another document or a delet
 	REQUIRE_FALSE(Fixture.Page().OpenCard(sDeletedId));
 	REQUIRE_FALSE(Fixture.Page().OpenCard("no-such-card"));
 	REQUIRE_FALSE(Fixture.Page().HasSession());
+}
+
+// 대응 원본 없음. 삭제 카드 열기는 카드 화면으로 돌아온 뒤에 거절하며 지금 카드를 닫지도 묻지도 않는다.
+// 다른 문서의 카드는 화면도 바꾸지 않는다. 원본의 "카드 열기 실패" 알림은 W7 이다.
+TEST_CASE("W5 gesture outside open of a deleted card shows the cards and keeps the open card",
+	"[W5-gesture][WTL-CAP-TI-023]")
+{
+	C_GESTURE_PAGE Fixture;
+	const std::string sForeignId = Fixture.CreateCard("foreign card", C_GESTURE_PAGE::OtherDocumentId);
+	const std::string sDeletedId = Fixture.CreateCard("deleted card");
+	REQUIRE(Fixture.Page().DeleteCards({ sDeletedId }));
+	const std::string sOpenId = Fixture.CreateCard("open card");
+	REQUIRE(Fixture.Page().OpenCard(sOpenId));
+	Fixture.Type(L'!');
+	Fixture.Page().ShowHistory();
+
+	REQUIRE_FALSE(Fixture.Page().OpenCard(sForeignId));
+	REQUIRE(Fixture.Page().IsHistoryVisible());
+	REQUIRE_FALSE(Fixture.Page().OpenCard(sDeletedId));
+	REQUIRE_FALSE(Fixture.Page().IsHistoryVisible());
+	REQUIRE(Fixture.EditorCard() == sOpenId);
+	REQUIRE(Fixture.Page().HasDirtySession());
+	REQUIRE(Fixture.Prompts() == 0);
 }

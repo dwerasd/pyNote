@@ -256,11 +256,15 @@ void C_TEXT_EDITOR::AttachRenderServices(d2d::C_D2D_DEVICE* _pDevice, d2d::C_D2D
 
 void C_TEXT_EDITOR::LoadText(const std::wstring& _sText, std::size_t _nCursor)
 {
-	const bool bComposing = !m_sPreedit.empty();
+	// 재변환은 조합 글자가 뜨기 전에도, END 뒤 확정이 오기 전에도 걸려 있다.
+	const bool bReconverting = m_bReconverting || m_bReconvertEnded;
+	const bool bComposing = !m_sPreedit.empty() || bReconverting;
 	m_sPreedit.clear();
 	m_nPreeditCursor = 0;
 	// 취소 중에 재진입하는 IME 메시지는 m_bCancellingIme 가 버린다.
 	if (bComposing) { this->cancel_composition_(); }
+	// 버린 재변환의 확정이 취소 뒤에 와도 새 본문에 넣지 않는다.
+	m_bDropLateIme = m_bDropLateIme || bReconverting;
 	m_cHighSurrogate = 0;
 	m_Buffer.Load(to_u16(_sText));
 	m_Buffer.SetSelection(_nCursor, _nCursor);
@@ -269,6 +273,7 @@ void C_TEXT_EDITOR::LoadText(const std::wstring& _sText, std::size_t _nCursor)
 	m_nTopLine = 0;
 	m_PreferredX.reset();
 	m_bReconverting = false;
+	m_bReconvertEnded = false;
 	this->refresh_view_(true);
 	this->raise_uia_(UIA_Text_TextChangedEventId);
 	this->raise_uia_(UIA_Text_TextSelectionChangedEventId);
@@ -456,6 +461,8 @@ LRESULT C_TEXT_EDITOR::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_bSwallowSysChar = false;
 	m_bCancellingIme = false;
 	m_bReconverting = false;
+	m_bReconvertEnded = false;
+	m_bDropLateIme = false;
 	m_nReconvertBase = 0;
 	this->rebuild_paragraphs_();
 	m_nTopParagraph = 0;
@@ -1003,13 +1010,15 @@ LRESULT C_TEXT_EDITOR::OnImeSetContext(UINT, WPARAM _wParam, LPARAM _lParam, BOO
 
 LRESULT C_TEXT_EDITOR::OnImeStartComposition(UINT, WPARAM, LPARAM, BOOL&)
 {
+	m_bReconvertEnded = false;
+	m_bDropLateIme = false;
 	this->position_ime_();
 	return(0);
 }
 
 LRESULT C_TEXT_EDITOR::OnImeComposition(UINT, WPARAM, LPARAM _lParam, BOOL& _bHandled)
 {
-	if (m_bCancellingIme) { return(0); }
+	if (m_bCancellingIme || m_bDropLateIme) { return(0); }
 	const bool bResult = (_lParam & GCS_RESULTSTR) != 0;
 	const bool bComposition = (_lParam & GCS_COMPSTR) != 0;
 	// lParam 0 은 조합 취소다.
@@ -1027,7 +1036,7 @@ LRESULT C_TEXT_EDITOR::OnImeComposition(UINT, WPARAM, LPARAM _lParam, BOOL& _bHa
 	E_TEXT_INPUT_SOURCE eSource = E_TEXT_INPUT_SOURCE::None;
 	if (!sResult.empty())
 	{
-		if (m_bReconverting && to_u16(sResult) == m_Buffer.PlainText(m_Buffer.Selection()))
+		if ((m_bReconverting || m_bReconvertEnded) && to_u16(sResult) == m_Buffer.PlainText(m_Buffer.Selection()))
 		{
 			// 재변환을 물린 확정은 원문 그대로다 - 되돌리기 단계와 통지를 만들지 않는다.
 			m_Buffer.SetSelection(m_Buffer.Selection().nEnd, m_Buffer.Selection().nEnd);
@@ -1035,6 +1044,7 @@ LRESULT C_TEXT_EDITOR::OnImeComposition(UINT, WPARAM, LPARAM _lParam, BOOL& _bHa
 		}
 		else if (m_Buffer.Insert(to_u16(sResult), E_EDIT_GROUPING::Block, &Deltas)) { eSource = E_TEXT_INPUT_SOURCE::Typing; }
 		m_bReconverting = false;
+		m_bReconvertEnded = false;
 	}
 	else if (!sComposition.empty() && m_sPreedit.empty() && m_Buffer.HasSelection() && !m_bReconverting)
 	{
@@ -1063,6 +1073,8 @@ LRESULT C_TEXT_EDITOR::OnImeEndComposition(UINT, WPARAM, LPARAM, BOOL& _bHandled
 		this->touch_preedit_();
 		this->refresh_view_(false);
 	}
+	// IME 가 END 를 확정보다 먼저 보내기도 한다 - 그 확정에도 원문 비교가 필요하다.
+	if (m_bReconverting) { m_bReconvertEnded = true; }
 	m_bReconverting = false;
 	_bHandled = FALSE;
 	return(0);
@@ -1128,6 +1140,7 @@ LRESULT C_TEXT_EDITOR::fill_reconvert_(LPARAM _lParam, bool _bDocumentFeed)
 		m_nReconvertBase = nFrom;
 		this->select_(Target.nStart, Target.nEnd, false);
 		m_bReconverting = true;
+		m_bDropLateIme = false;
 	}
 	return(static_cast<LRESULT>(nNeeded));
 }
@@ -1359,6 +1372,7 @@ void C_TEXT_EDITOR::apply_change_(const std::vector<S_EDIT_DELTA>& _Deltas, E_TE
 	}
 	m_PreferredX.reset();
 	m_bReconverting = false;
+	m_bReconvertEnded = false;
 	this->touch_preedit_();
 	this->refresh_view_(_bScrollToCaret);
 	this->raise_uia_(UIA_Text_TextChangedEventId);
@@ -1398,6 +1412,7 @@ void C_TEXT_EDITOR::select_(std::size_t _nAnchor, std::size_t _nCursor, bool _bK
 	const std::size_t nOldAnchor = m_Buffer.Anchor();
 	const std::size_t nOldCursor = m_Buffer.Cursor();
 	m_bReconverting = false;
+	m_bReconvertEnded = false;
 	m_Buffer.SetSelection(_nAnchor, _nCursor);
 	if (!_bKeepPreferredX) { m_PreferredX.reset(); }
 	if (!m_sPreedit.empty()) { this->touch_preedit_(); }

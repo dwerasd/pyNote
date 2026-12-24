@@ -480,5 +480,8 @@
 	<ClCompile Include="harness\src\w5_find_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="harness\src\w5_app_command_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
   </ItemGroup>
 </Project>
