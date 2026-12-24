@@ -1678,7 +1678,6 @@ def classify(error: BaseException) -> str:
 def is_internal(error: BaseException, message: str) -> bool:
     internal_types = (
         json.JSONDecodeError,
-        sqlite3.Error,
         AttributeError,
         TypeError,
         RecursionError,
@@ -2052,6 +2051,12 @@ def dump_database(path: Path) -> tuple[dict[str, list[tuple[object, ...]]], dict
     return rows, checks
 
 
+CONTRACT_REASONS = tuple(
+    f"reason={enc(text)}".encode()
+    for text in ("JSON 해석에 실패했습니다: ", "사건 상세가 객체가 아닙니다: ")
+)
+
+
 @dataclass
 class Tally:
     calls: int = 0
@@ -2072,11 +2077,13 @@ def compare_logs(name: str, python_log: Path, native_log: Path, tally: Tally) ->
             call = left.decode("ascii", "replace").replace("\t", " ")
             tally.calls += 1
         if left in (f"reason={INTERNAL}".encode(), f"reason={UNTOUCHED}".encode()):
-            if right is not None and right.startswith(b"reason="):
-                if left.endswith(INTERNAL.encode()):
-                    tally.internal += 1
-                else:
+            if left.endswith(UNTOUCHED.encode()):
+                if right is not None and right.startswith(b"reason="):
                     tally.untouched += 1
+                    continue
+            # 파이썬 내부 문구와는 비교할 수 없지만 이식본 사유는 계약이 정한 두 문구여야 한다.
+            elif right is not None and right.startswith(CONTRACT_REASONS):
+                tally.internal += 1
                 continue
         if left != right:
             problems.append(f"{name} 기록 {index + 1}행({call}): python={left!r} native={right!r}")
@@ -2199,7 +2206,12 @@ def run(exe: Path, work: Path) -> int:
 # ---------------------------------------------------------------------------------------------
 # 자기시험
 # ---------------------------------------------------------------------------------------------
-SELF_TEST_CASES = ["history_restore_ok", "purge_card_not_trashed"]
+SELF_TEST_CASES = [
+    "history_restore_ok",
+    "purge_card_not_trashed",
+    "card_restore_details_not_json",
+    "purge_card_fail_first",
+]
 
 
 def simulate_native(work: Path) -> None:
@@ -2207,7 +2219,9 @@ def simulate_native(work: Path) -> None:
     names = read_names(work / "cases.txt") or []
     for name in names:
         shutil.copyfile(work / name / "python.db", work / name / "native.db")
-        shutil.copyfile(work / name / "python.log", work / name / "native.log")
+        log = (work / name / "python.log").read_text(encoding="utf-8")
+        contract_reason = CONTRACT_REASONS[0].decode()
+        write_text(work / name / "native.log", log.replace(f"reason={INTERNAL}", contract_reason))
     write_text(work / "native_cases.txt", "".join(name + "\n" for name in names))
 
 
@@ -2235,6 +2249,10 @@ def change_reason(lines: list[str]) -> list[str]:
             lines[index] = line + "x"
             break
     return lines
+
+
+def drop_reason(lines: list[str]) -> list[str]:
+    return ["reason=" if line.startswith("reason=") else line for line in lines]
 
 
 def swap_clock_and_id(lines: list[str]) -> list[str]:
@@ -2265,6 +2283,12 @@ def self_test() -> int:
         ),
         "changed_reason": lambda w: edit_log(
             w / "purge_card_not_trashed" / "native.log", change_reason
+        ),
+        "dropped_json_reason": lambda w: edit_log(
+            w / "card_restore_details_not_json" / "native.log", drop_reason
+        ),
+        "dropped_sqlite_reason": lambda w: edit_log(
+            w / "purge_card_fail_first" / "native.log", drop_reason
         ),
         "changed_clock_order": lambda w: edit_log(
             w / "history_restore_ok" / "native.log", swap_clock_and_id

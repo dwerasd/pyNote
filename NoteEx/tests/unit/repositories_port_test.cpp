@@ -308,7 +308,7 @@ TEST_CASE("PLAN-W1-0019 capture counter requires transaction and cannot go back 
 	REQUIRE(Fixture.Repo().CreateCardsInActiveTransaction(
 		make_operation(), { make_card(1, u8s(u8"첫 카드")) }, &Created)
 		== storage::E_REPO_RESULT::Failed);
-	REQUIRE(contains(Fixture.Db().LastError(), "트랜잭션"));
+	REQUIRE(Fixture.Db().LastError() == "카드 생성 seam은 활성 트랜잭션이 필요합니다.");
 	REQUIRE(Fixture.CaptureCounter() == 1);
 	REQUIRE(Fixture.Count("capture_operations") == 0);
 	REQUIRE(Fixture.Count("cards") == 0);

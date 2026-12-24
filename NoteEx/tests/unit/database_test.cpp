@@ -216,6 +216,48 @@ TEST_CASE("커밋이 실패하면 트랜잭션을 되돌려 쓰기 잠금을 놓
 	::sqlite3_finalize(pStmt);
 }
 
+// 대응 원본 없음. 계약은 파이썬 sqlite3.connect 의 timeout 기본값 5초다(database.py 는 값을
+// 주지 않는다). 파이썬 시험 트리에 이 값을 고정하는 케이스가 없다.
+TEST_CASE("연결은 다른 연결의 쓰기 잠금을 5초까지 기다린다", "[core][storage]")
+{
+	const C_TEMP_DB temp("busy_timeout");
+	pynote::core::storage::C_DATABASE db;
+	REQUIRE(db.Open(temp.Utf8()));
+
+	sqlite3_stmt* pStmt = nullptr;
+	REQUIRE(::sqlite3_prepare_v2(db.Handle(), "PRAGMA busy_timeout", -1, &pStmt, nullptr) == SQLITE_OK);
+	REQUIRE(::sqlite3_step(pStmt) == SQLITE_ROW);
+	REQUIRE(::sqlite3_column_int(pStmt, 0) == 5000);
+	::sqlite3_finalize(pStmt);
+}
+
+// 대응 원본 없음. SQLite 가 문장 실패와 함께 트랜잭션을 스스로 끝낸 경우다. 파이썬은 원래 예외를
+// 다시 올리므로 사유가 남고, 이식본은 소멸자가 LastError() 를 덮지 않아야 같다.
+TEST_CASE("이미 풀린 트랜잭션의 소멸은 실패 사유를 덮지 않는다", "[core][storage]")
+{
+	const C_TEMP_DB temp("tx_auto_rollback");
+	pynote::core::storage::C_DATABASE db;
+	REQUIRE(db.Open(temp.Utf8()));
+	REQUIRE(db.Execute("CREATE TABLE t (v INTEGER NOT NULL)"));
+	REQUIRE(db.Execute("CREATE TRIGGER stop BEFORE INSERT ON t WHEN NEW.v = 2 "
+		"BEGIN SELECT RAISE(ROLLBACK, 'auto_rollback'); END"));
+
+	{
+		pynote::core::storage::C_TRANSACTION tx(db);
+		REQUIRE(tx.IsActive());
+		REQUIRE(db.Execute("INSERT INTO t (v) VALUES (1)"));
+		REQUIRE_FALSE(db.Execute("INSERT INTO t (v) VALUES (2)"));
+		REQUIRE(::sqlite3_get_autocommit(db.Handle()) != 0);
+	}
+	REQUIRE(db.LastError() == "auto_rollback");
+
+	sqlite3_stmt* pStmt = nullptr;
+	REQUIRE(::sqlite3_prepare_v2(db.Handle(), "SELECT COUNT(*) FROM t", -1, &pStmt, nullptr) == SQLITE_OK);
+	REQUIRE(::sqlite3_step(pStmt) == SQLITE_ROW);
+	REQUIRE(::sqlite3_column_int(pStmt, 0) == 0);
+	::sqlite3_finalize(pStmt);
+}
+
 // 대응 원본 없음. 반환값 오류 규약 때문에 이식에서 새로 생긴 경로다 - 파이썬 Database 는
 // 생성자에서 열거나 예외를 올려서 열리지 않은 연결이라는 상태가 아예 없다
 // (database.py:21~30, :68~82). 사유를 LastError() 로 남기는 계약은 database.h 의

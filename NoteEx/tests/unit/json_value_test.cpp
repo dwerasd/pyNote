@@ -22,7 +22,8 @@ namespace
 	};
 }
 
-// 대응 원본: tests/integration/test_purge_service.py::test_purge_split_parent_preserves_and_redacts_shared_event
+// 대응 원본 없음. 계약은 CPython json 모듈의 출력 바이트이고 소비처는 purge_service.py 의
+// _redact_shared_events 와 card_service.py 의 restore_card 다.
 TEST_CASE("JSON 해석과 출력은 CPython 과 같은 바이트를 낸다", "[W1-STORE][core][text][json]")
 {
 	const S_CASE Cases[] = {
@@ -84,7 +85,7 @@ TEST_CASE("JSON 해석과 출력은 CPython 과 같은 바이트를 낸다", "[W
 	}
 }
 
-// 대응 원본: tests/integration/test_repositories.py::test_document_crud
+// 대응 원본 없음. 계약은 CPython json.loads 가 JSONDecodeError 를 올리는 입력이다.
 TEST_CASE("CPython 이 거절하는 JSON 은 해석 실패이고 출력값을 건드리지 않는다", "[W1-STORE][core][text][json]")
 {
 	const char8_t* const Cases[] = {
@@ -103,7 +104,7 @@ TEST_CASE("CPython 이 거절하는 JSON 은 해석 실패이고 출력값을 �
 	}
 }
 
-// 대응 원본: tests/integration/test_purge_service.py::test_card_purge_redacts_shared_operation_and_never_reuses_sequences
+// 대응 원본 없음. 자릿수 한계는 CPython 의 정수 변환 한계(4300)이고 깊이 한계는 이식본이 정했다.
 TEST_CASE("정수 자릿수와 중첩 깊이 한계를 지킨다", "[W1-STORE][core][text][json]")
 {
 	text::S_JSON_VALUE value;
@@ -122,7 +123,7 @@ TEST_CASE("정수 자릿수와 중첩 깊이 한계를 지킨다", "[W1-STORE][c
 	CHECK_FALSE(text::JsonParse("\"\\ud800\\u0041\"", &value));
 }
 
-// 대응 원본: tests/integration/test_purge_service.py::test_card_purge_redacts_shared_operation_and_never_reuses_sequences
+// 대응 원본 없음. 계약은 파이썬 dict 대입의 키 순서다.
 TEST_CASE("객체 대입은 기존 키 자리를 지키고 새 키를 끝에 붙인다", "[W1-STORE][core][text][json]")
 {
 	text::S_JSON_VALUE value;

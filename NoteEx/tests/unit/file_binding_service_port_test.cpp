@@ -95,7 +95,8 @@ TEST_CASE("PLAN-W2-9002 render rejects a bom on an encoding that has none", "[st
 	const std::string sText = u8s(u8"본문");
 	Bytes             Out;
 
-	// 원본 값(cp949)이다. 원본은 BOM 사유의 ValueError 를 올린다. 이식본은 사유 문구가 없다.
+	// 원본 값(cp949)이다. 원본은 BOM 때문에 거절하지만 이식본은 cp949 라는 이름 자체를 거절하므로
+	// 이 줄은 BOM 규칙의 증거가 아니다. BOM 규칙은 아래 mbcs 두 줄만 증명한다.
 	REQUIRE_FALSE(application::RenderBytes(sText, binding("cp949", true), ansi_encoder(), &Out));
 
 	// 이식본의 ANSI 철자(mbcs)로는 BOM 만 다를 때 성패가 갈리므로 거절 사유가 BOM 임이 드러난다.

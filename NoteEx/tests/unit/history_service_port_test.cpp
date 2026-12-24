@@ -223,8 +223,10 @@ TEST_CASE("PLAN-W7-0003 restore rejects current revision without creating histor
 	application::C_HISTORY_SERVICE History(Fixture.Db(), Fixture.Repo(), fixed_clock(5000), sequential_ids("reject"));
 
 	application::S_RESTORE_RESULT Result;
+	Result.Card.sId = "untouched";
 	REQUIRE(History.Restore(Card.sId, "revision-initial", &Result) == application::E_HISTORY_RESULT::Invalid);
 	REQUIRE(Fixture.Db().LastError().find("현재 리비전") != std::string::npos);
+	REQUIRE(Result.Card.sId == "untouched");
 
 	REQUIRE(revision_count(Fixture, Card.sId) == 1);
 	REQUIRE(event_count(Fixture, Card.sDocumentId) == 1);
@@ -246,9 +248,11 @@ TEST_CASE("PLAN-W7-0004 restore failure rolls back event revision and card", "[s
 		u8"END")));
 
 	application::S_RESTORE_RESULT Result;
+	Result.Card.sId = "untouched";
 	REQUIRE(History.Restore(Initial.sId, "revision-initial", &Result) == application::E_HISTORY_RESULT::Failed);
 	// SQLite 사유는 UTF-8 바이트다.
 	REQUIRE(Fixture.Db().LastError().find(u8s(u8"의도한 복구 실패")) != std::string::npos);
+	REQUIRE(Result.Card.sId == "untouched");
 
 	REQUIRE(stored_card(Fixture, Initial.sId) == Current);
 	REQUIRE(revision_count(Fixture, Initial.sId) == 2);

@@ -96,7 +96,7 @@ namespace
 	};
 }
 
-// 대응 원본: tests/unit/test_card_service.py::test_move_and_soft_delete_keep_capture_sequence_and_record_neighbors
+// 대응 원본 없음. 계약은 card_service.py 의 move_card 가 현재 리비전 없는 카드에 올리는 오류다.
 TEST_CASE("현재 리비전이 없는 카드의 이동은 시계 없이 실패한다", "[W1-STORE][core][application][card-service]")
 {
 	Fixture f;
@@ -120,7 +120,7 @@ TEST_CASE("현재 리비전이 없는 카드의 이동은 시계 없이 실패�
 	CHECK(f.Stored(second.sId).nPositionKey == second.nPositionKey);
 }
 
-// 대응 원본: tests/unit/test_card_service.py::test_soft_delete_discards_draft_in_one_transaction
+// 대응 원본 없음. 계약은 card_service.py 의 soft_delete 가 기대 리비전을 고르는 순서다.
 TEST_CASE("현재 리비전이 없는 카드의 삭제는 기대 리비전 유무로 갈린다", "[W1-STORE][core][application][card-service]")
 {
 	Fixture f;
@@ -140,6 +140,35 @@ TEST_CASE("현재 리비전이 없는 카드의 삭제는 기대 리비전 유�
 	CHECK(out.sId == "untouched");
 	CHECK(f.EventCount() == events);
 	CHECK_FALSE(f.Stored(card.sId).nDeletedAtUs.has_value());
+}
+
+// 대응 원본 없음. 계약은 card_service.py 의 restore_card 가 휴지통 카드만 받는 것이고,
+// 실패가 출력값을 건드리지 않는 것은 이식본의 반환값 규약이다.
+TEST_CASE("휴지통에 없는 카드의 복구는 출력값을 건드리지 않고 실패한다", "[W1-STORE][core][application][card-service]")
+{
+	Fixture f;
+	const auto card = f.Create("A");
+	const std::size_t events = f.EventCount();
+	domain::S_CARD out;
+	out.sId = "untouched";
+
+	CHECK(f.service_.RestoreCard(card.sId, &out) == app::E_CARD_SERVICE_RESULT::NotFound);
+	CHECK(f.database_.LastError() == "휴지통 카드가 아닙니다: " + card.sId);
+	CHECK(f.clockCalls_ == 0);
+	CHECK(out.sId == "untouched");
+	CHECK(f.EventCount() == events);
+	CHECK(f.Stored(card.sId) == card);
+
+	// 쓰기 도중의 실패도 같다.
+	domain::S_CARD deleted;
+	REQUIRE(f.service_.SoftDelete(card.sId, std::nullopt, false, std::nullopt, &deleted) == app::E_CARD_SERVICE_RESULT::Ok);
+	REQUIRE(f.database_.Execute("CREATE TRIGGER fail_touch BEFORE UPDATE ON documents "
+		"BEGIN SELECT RAISE(ABORT, 'fail_touch'); END"));
+	CHECK(f.service_.RestoreCard(card.sId, &out) == app::E_CARD_SERVICE_RESULT::Failed);
+	CHECK(f.database_.LastError() == "fail_touch");
+	CHECK(out.sId == "untouched");
+	CHECK(f.EventCount() == events + 1);
+	CHECK(f.Stored(card.sId).nDeletedAtUs.has_value());
 }
 
 // 대응 원본: tests/integration/test_storage_concurrency.py::test_move_rejects_base_changed_by_separate_connection
