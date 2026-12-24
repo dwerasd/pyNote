@@ -170,7 +170,7 @@ TEST_CASE("WTL-W2-0059", DROP_TAGS("WTL-W2-0059"))
 	Harness h;h.snapshots["first.txt"]=bytes(u8s(u8"첫 유효 본문"));h.snapshots["oversized.txt"]=std::vector<std::uint8_t>(app::MAX_IMPORT_FILE_BYTES+1,'x');h.readFailures.insert("unreadable.md");h.snapshots["empty-utf16-bom.txt"]={0xff,0xfe};h.snapshots["last.txt"]=bytes(u8s(u8"둘째 유효 본문"));auto c=h.Coordinator();const auto p=c.Prepare(h.Request({candidate("first.txt"),candidate("oversized.txt"),candidate("unreadable.md"),candidate("empty-utf16-bom.txt"),candidate("last.txt")}));const auto e=c.Execute(p);REQUIRE(e.CreatedCardIds.size()==2);REQUIRE(failure_names(p.ReadFailures)=="oversized.txt:file-too-large,unreadable.md:read-failed,empty-utf16-bom.txt:blank");emit("WTL-W2-0059","created=ecb2ab20ec9ca0ed9aa820ebb3b8ebacb8,eb9198eca7b820ec9ca0ed9aa820ebb3b8ebacb8|failures=oversized.txt:file-too-large,unreadable.md:read-failed,empty-utf16-bom.txt:blank|post=reveal-last|editor=-");
 }
 
-TEST_CASE("WTL-W2-0060", DROP_TAGS("WTL-W2-0060"))
+TEST_CASE("WTL-W2-0060", DROP_TAGS("WTL-W2-0060") "[WTL-CAP-FI-077][WTL-CAP-NC-027]")
 {
 	Harness h;h.snapshots["first.md"]=std::vector<std::uint8_t>(app::MAX_DROP_IMPORT_TOTAL_BYTES,'x');h.snapshots["last.md"]={'y'};auto c=h.Coordinator();const auto p=c.Prepare(h.Request({candidate("first.md"),candidate("last.md")}));const auto e=c.Execute(p);REQUIRE(p.bBatchFatal);REQUIRE(p.PreparedItems.empty());REQUIRE(failure_names(p.ReadFailures)=="last.md:total-too-large");REQUIRE_FALSE(e.bLeaveGateCalled);emit("WTL-W2-0060","first_bytes=4194304|next_bytes=1|batch_fatal=last.md:total-too-large|discarded_prepared=1|gate=0|created=0|db_delta=0,0,0,0");
 }

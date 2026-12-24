@@ -867,7 +867,7 @@ TEST_CASE("WTL-CAP-TI-010", "[WTL-CAP-TI-010][w6][application][WTL-CAP-NC-016]")
 
 // 대응 원본: 없음. 원본 write_emergency_copy 는 제자리에 덮어쓰고 W2 Z4 계약 3·5절이 원자적 교체를
 // 요구한다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("비상 사본의 두 번째 쓰기가 실패해도 첫 사본이 남고 임시 파일이 없다", "[w6][application][CAP-PD-024]")
+TEST_CASE("비상 사본의 두 번째 쓰기가 실패해도 첫 사본이 남고 임시 파일이 없다", "[w6][application][CAP-PD-024][WTL-CAP-PD-024]")
 {
 	dt::TempDirectory temporary;
 	const auto directory = temporary.Path() / "recovery";
