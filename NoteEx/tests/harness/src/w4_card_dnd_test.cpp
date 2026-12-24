@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <initializer_list>
 #include <ios>
@@ -41,6 +42,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2285,17 +2287,18 @@ TEST_CASE("W4 wheel during an active drag scrolls lines instead of browsing",
 		pynote::harness::drain_messages();
 	}
 
-	// Meta(Win 키)는 S4 가 건드리지 않는다 - 드래그가 없으면 S3 의 비소비 분기 그대로다.
+	// Meta(Win 키)는 드래그가 없어도 같은 줄 스크롤이다 - 탐색은 돌지 않는다.
 	{
 		C_MODIFIER_SCOPE Meta({ VK_LWIN });
 		List.ScrollToPixel(0);
 		const int nCurrentBefore = Fixture.CurrentRow();
 		Fixture.Host().clear_messages();
 		send_wheel(hList, -120);
-		REQUIRE(List.ScrollOffsetDip() == 0);
+		REQUIRE(List.ScrollOffsetDip() == (std::min)(
+			static_cast<int>(nLines) * nRowHeight, nViewport));
 		REQUIRE(Fixture.CurrentRow() == nCurrentBefore);
 		REQUIRE_FALSE(List.PendingBrowseCardId().has_value());
-		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
+		REQUIRE_FALSE(Fixture.Host().received(WM_MOUSEWHEEL));
 	}
 	List.CancelPendingBrowse();
 }
@@ -2365,6 +2368,43 @@ TEST_CASE("W4 drop target registration is non fatal and revoked before destructi
 	REQUIRE_FALSE(List.HasDropRegistration());
 	REQUIRE_FALSE(List.ArmedDeleteToken().has_value());
 	REQUIRE_FALSE(List.ActiveDragToken().has_value());
-	// 실제 등록 성공은 OLE 가 초기화된 제품 프로세스에서만 관측된다 - 그 반쪽은 지휘의
-	// G4 수동 확인(실제 앱에서의 진짜 드래그)이 덮는다.
+	// 등록 성공은 OLE 를 초기화한 스레드에서만 정해진다 - 그 반쪽은 다음 케이스가 본다.
+	// 실제 앱에서의 진짜 드래그는 사람 확인으로 남는다.
+}
+
+TEST_CASE("W4 drop target registration succeeds on a thread that initialized OLE like the product",
+	"[W4-dnd][WTL-CAP-NC-014]")
+{
+	// 제품은 CApplication 이 OleInitialize 를 부른 스레드에서 목록을 만든다. 시험 본 스레드의
+	// 아파트는 앞 케이스에 흔들리므로 새 스레드에서 같은 전제를 세운다. 본 스레드는 join 으로
+	// 서 있어 단언이 겹치지 않고, 스레드 안의 실패는 예외로 옮겨 본 스레드에서 다시 던진다.
+	HRESULT hrOle = E_FAIL;
+	HRESULT hrRegister = E_FAIL;
+	bool bRegistered = false;
+	bool bAfterDestroy = true;
+	std::exception_ptr pFailure;
+	std::thread Worker([&]()
+	{
+		hrOle = ::OleInitialize(nullptr);
+		if (FAILED(hrOle)) { return; }
+		try
+		{
+			S_DND_OPTIONS Options;
+			Options.nCards = 2;
+			C_DND_FIXTURE Fixture(Options);
+			hrRegister = Fixture.Control().DropRegistrationResult();
+			bRegistered = Fixture.Control().HasDropRegistration();
+			Fixture.Control().DestroyWindow();
+			bAfterDestroy = Fixture.Control().HasDropRegistration();
+		}
+		catch (...) { pFailure = std::current_exception(); }
+		::OleUninitialize();
+	});
+	Worker.join();
+	if (pFailure) { std::rethrow_exception(pFailure); }
+	REQUIRE(SUCCEEDED(hrOle));
+	INFO("RegisterDragDrop hr=0x" << std::hex << static_cast<unsigned long>(hrRegister));
+	REQUIRE(hrRegister == S_OK);
+	REQUIRE(bRegistered);
+	REQUIRE_FALSE(bAfterDestroy);
 }

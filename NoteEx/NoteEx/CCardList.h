@@ -403,9 +403,6 @@ public:
 	// RegisterDragDrop 의 마지막 결과와 현재 등록 보유 여부. 실패는 치명적이지 않다.
 	HRESULT DropRegistrationResult() const noexcept;
 	bool HasDropRegistration() const noexcept;
-	// 원본 Qt 줄 스크롤 양(spec §3.1.12): wheelScrollLines x (-delta/120) x 행 높이를
-	// 절사하고 한 페이지(뷰포트 높이)로 묶는다. 반환값은 오프셋 증분이다.
-	int ScrollLinesForWheel(int _nDelta) const;
 
 	std::size_t RowCount() const noexcept;
 	int LineSpacingDip() const;
@@ -541,6 +538,13 @@ private:
 	// RowCount() > 0 에만, 실제 Invalidate 호출은 IsWindow() 에만 - 두 조건은 독립이다.
 	void invalidate_all_rows_(std::vector<E_CARD_INVALIDATION_ROLE> _Roles);
 	bool roles_loggable_(const std::vector<E_CARD_INVALIDATION_ROLE>& _Roles) const noexcept;
+	// 강조 행을 옮기고 옛 행·새 행을 다시 그린다. 행이 바뀌면 툴팁도 숨긴다.
+	void set_hover_row_(std::optional<std::size_t> _nRow);
+	// 원본 Qt 줄 스크롤(spec §3.1.12): wheelScrollLines x (-delta/120) x 행 높이만큼 움직인다.
+	// 반환값은 Qt 의 수락 여부다 - false 면 부모가 처리한다.
+	bool scroll_lines_by_wheel_(int _nDelta);
+	// 아무도 읽지 않는 프로젝션 델타를 버린다(제품에 소비자가 없다).
+	void discard_unread_deltas_();
 	std::optional<std::size_t> row_at_dip_(int _nYdip) const;
 	std::optional<std::size_t> current_row_() const;
 	POINT point_from_lparam_(LPARAM _lParam) const noexcept;
@@ -614,10 +618,14 @@ private:
 	S_CARD_PALETTE m_Palette;
 	S_CARD_LIST_FRAME m_Frame;
 	int m_nScrollOffsetDip{ 0 };
+	// 줄 스크롤에서 한 픽셀을 못 채운 소수(Qt offset_accumulated).
+	double m_dLineScrollRemainder{ 0.0 };
 	UINT m_nDpi{ USER_DEFAULT_SCREEN_DPI };
 	// 줄 높이는 폰트·DPI 가 바뀔 때만 달라지는데 스크롤 산술이 매번 부르므로 캐시한다.
 	mutable int m_nLineSpacingDip{ 0 };
 	std::optional<std::size_t> m_nHoverRow{};
+	// 마지막 WM_MOUSEMOVE 좌표(DIP)다. 스크롤 뒤 강조 행을 다시 잡는 데 쓰고 leave 에서 비운다.
+	std::optional<POINT> m_HoverPoint{};
 	bool m_bTrackingMouse{ false };
 
 	// ---- 카드 툴팁·메타 캐시·델타 로그·UIA(S5) ----

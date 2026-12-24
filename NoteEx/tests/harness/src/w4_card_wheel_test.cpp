@@ -133,6 +133,27 @@ namespace
 		BYTE m_Saved[256]{};
 	};
 
+	// 스레드 키 상태 표에 남아 있는 수식키를 모두 뗀 상태로 시험한다.
+	class C_NO_MODIFIER_SCOPE
+	{
+	public:
+		C_NO_MODIFIER_SCOPE()
+		{
+			REQUIRE(::GetKeyboardState(m_Saved) != FALSE);
+			BYTE State[256]{};
+			std::memcpy(State, m_Saved, sizeof(State));
+			for (const int nKey : { VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL,
+				VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN }) { State[nKey] = 0; }
+			REQUIRE(::SetKeyboardState(State) != FALSE);
+		}
+		~C_NO_MODIFIER_SCOPE() { ::SetKeyboardState(m_Saved); }
+		C_NO_MODIFIER_SCOPE(const C_NO_MODIFIER_SCOPE&) = delete;
+		C_NO_MODIFIER_SCOPE& operator=(const C_NO_MODIFIER_SCOPE&) = delete;
+
+	private:
+		BYTE m_Saved[256]{};
+	};
+
 	// 음수 클라이언트 좌표까지 실어야 하므로 부호 있는 WORD 로 담는다.
 	LPARAM pack_point(POINT _Point)
 	{
@@ -1069,16 +1090,21 @@ TEST_CASE("W4 wheel fallthrough leaves modifier zero angle horizontal alt and em
 		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
 	}
 
-	// Meta(Win 키): 원본은 Qt 줄 스크롤로 흘려보낸다. S3 은 "탐색이 소비하지 않는다" 까지만
-	// 보장하고 줄 스크롤 양은 재현하지 않는다(CAP-FI-064 의 기록된 잔여 - S4 재진입).
+	// Meta(Win 키): 원본은 Qt 줄 스크롤로 흘려보낸다 - 탐색은 돌지 않고 화면만 움직인다.
 	{
+		UINT nLines = 3;
+		REQUIRE(::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &nLines, 0) != FALSE);
+		const int nLineScroll = static_cast<int>((std::min)(
+			static_cast<long long>(nLines) * Fixture.Control().RowHeightDip(),
+			static_cast<long long>(nViewport)));
 		C_MODIFIER_SCOPE Meta({ VK_LWIN });
 		Fixture.Host().clear_messages();
 		send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE);
 		REQUIRE(Fixture.CurrentRow() == 0);
-		REQUIRE(Fixture.Offset() == 0);
+		REQUIRE(Fixture.Offset() == nLineScroll);
 		REQUIRE(Fixture.Pending() == "-");
-		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
+		REQUIRE_FALSE(Fixture.Host().received(WM_MOUSEWHEEL));
+		Fixture.Control().ScrollToPixel(0);
 	}
 
 	// 0 각(케이스 PLAN-W4-0055 와 같은 관측 - 이 선택자에서도 한 번 본다).
@@ -1256,5 +1282,253 @@ TEST_CASE("W4 wheel open success keeps list focus and failure restores the edito
 	REQUIRE(Fixture.CurrentRow() == 3);
 	REQUIRE(Fixture.Remainder() == -40);
 
+	Fixture.Control().CancelPendingBrowse();
+}
+
+TEST_CASE("W4 partial wheel tick leaves an off screen current row and the scroll offset alone",
+	"[W4-wheel][WTL-CAP-RE-011][WTL-CAP-RE-012]")
+{
+	// 오라클 P12b(spec 부록): 현재 행이 화면 밖일 때 한 틱을 못 채운 각은 행도 스크롤도
+	// 건드리지 않고 소비만 된다. 한 틱을 채우는 순간에야 새 현재 행이 화면으로 들어온다.
+	C_WHEEL_FIXTURE Fixture(40);
+	::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 0, 0);
+	Fixture.Control().ScrollToPixel(INT_MAX);
+	const int nBottom = Fixture.Offset();
+	REQUIRE(nBottom > Fixture.Control().RowHeightDip());
+	Fixture.Host().clear_messages();
+
+	send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE / 2);
+	REQUIRE(Fixture.Offset() == nBottom);
+	REQUIRE(Fixture.CurrentRow() == 0);
+	REQUIRE(Fixture.Remainder() == -WHEEL_TICK_ANGLE / 2);
+	REQUIRE_FALSE(Fixture.Host().received(WM_MOUSEWHEEL));
+
+	send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE / 2);
+	REQUIRE(Fixture.CurrentRow() == 1);
+	REQUIRE(Fixture.Offset() == Fixture.Control().RowHeightDip());
+
+	Fixture.Control().CancelPendingBrowse();
+}
+
+TEST_CASE("W4 win key wheel scrolls lines and never browses",
+	"[W4-wheel][WTL-CAP-FI-064]")
+{
+	// PySide6 실측 표다(probes/w4_agg_qt_wheel_meta_offscreen.log).
+	C_WHEEL_FIXTURE Fixture(40);
+	const C_NO_MODIFIER_SCOPE NoKeys;
+	::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 0, 0);
+	Fixture.Control().CancelPendingBrowse();
+	UINT nLines = 3;
+	REQUIRE(::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &nLines, 0) != FALSE);
+	const int nViewport = Fixture.Control().ViewportHeightDip();
+	const double dLine = static_cast<double>(nLines) * Fixture.Control().RowHeightDip();
+	const auto Expected = [&](double _dTicks)
+		{
+			return(static_cast<int>((std::min)(dLine * _dTicks, static_cast<double>(nViewport))));
+		};
+	const struct { int nKey; int nDelta; WORD nKeys; int nOffset; } Table[]{
+		{ VK_LWIN, -WHEEL_TICK_ANGLE, 0, Expected(1.0) },
+		{ VK_RWIN, -WHEEL_TICK_ANGLE, 0, Expected(1.0) },
+		{ VK_LWIN, -3 * WHEEL_TICK_ANGLE, 0, Expected(3.0) },
+		{ VK_LWIN, -WHEEL_TICK_ANGLE / 2, 0, Expected(0.5) },
+		{ VK_LWIN, -WHEEL_TICK_ANGLE, MK_CONTROL, nViewport },
+		{ VK_LWIN, -WHEEL_TICK_ANGLE, MK_SHIFT, nViewport },
+	};
+	for (const auto& Vector : Table)
+	{
+		CAPTURE(Vector.nKey, Vector.nDelta, Vector.nKeys);
+		C_MODIFIER_SCOPE Meta({ Vector.nKey });
+		Fixture.Control().ScrollToPixel(0);
+		Fixture.Host().clear_messages();
+		send_wheel(Fixture.Hwnd(), Vector.nDelta, Vector.nKeys);
+		REQUIRE(Fixture.Offset() == Vector.nOffset);
+		REQUIRE(Fixture.CurrentRow() == 0);
+		REQUIRE(Fixture.Pending() == "-");
+		REQUIRE(Fixture.Remainder() == 0);
+		REQUIRE_FALSE(Fixture.Host().received(WM_MOUSEWHEEL));
+	}
+
+	// 한 틱을 못 채운 각의 소수는 다음 이벤트로 넘어가고 방향이 바뀌면 버려진다
+	// (probes/w4_agg_qt_followup.log).
+	{
+		C_MODIFIER_SCOPE Meta({ VK_LWIN });
+		const double dUnit = dLine / WHEEL_TICK_ANGLE;
+		// 앞 표의 나머지를 Ctrl 페이지 스크롤로 비운다(Qt 도 그 갈래에서 0 으로 되돌린다).
+		send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE, MK_CONTROL);
+		Fixture.Control().ScrollToPixel(0);
+		for (int nStep = 1; nStep <= 10; ++nStep)
+		{
+			send_wheel(Fixture.Hwnd(), -1);
+			REQUIRE(Fixture.Offset() == static_cast<int>(dUnit * nStep + 1e-6));
+		}
+		const int nReached = Fixture.Offset();
+		send_wheel(Fixture.Hwnd(), 1);
+		REQUIRE(Fixture.Offset() == nReached - static_cast<int>(dUnit));
+	}
+
+	// 맨 위에서 위로: 값이 안 바뀌므로 부모가 받는다. Win+Alt 는 Alt 가 이긴다.
+	Fixture.Control().ScrollToPixel(0);
+	{
+		C_MODIFIER_SCOPE Meta({ VK_LWIN });
+		Fixture.Host().clear_messages();
+		send_wheel(Fixture.Hwnd(), WHEEL_TICK_ANGLE);
+		REQUIRE(Fixture.Offset() == 0);
+		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
+	}
+	{
+		C_MODIFIER_SCOPE Meta({ VK_LWIN, VK_MENU, VK_LMENU });
+		Fixture.Host().clear_messages();
+		send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE);
+		REQUIRE(Fixture.Offset() == 0);
+		REQUIRE(Fixture.CurrentRow() == 0);
+		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
+	}
+}
+
+TEST_CASE("W4 page keys move by the whole rows that fit minus one in a scrolling list",
+	"[W4-select][WTL-CAP-FI-062]")
+{
+	// PySide6 실측 표다(probes/w4_agg_qt_scroll_edge.log, 카드 20장·시작 행 9). 높이는
+	// "행 높이 x nRows + nExtra" 로 적는다 - 행 높이는 글꼴에 따라 달라도 표는 그대로 선다.
+	C_WHEEL_FIXTURE Fixture(20);
+	const C_NO_MODIFIER_SCOPE NoKeys;
+	const int nRowHeight = Fixture.Control().RowHeightDip();
+	const struct { int nRows; int nExtra; int nDown; int nUp; } Table[]{
+		{ 1, -1, 10, 8 }, { 1, 0, 10, 8 }, { 1, 1, 9, 9 }, { 2, -1, 9, 9 },
+		{ 2, 0, 10, 8 }, { 2, 1, 10, 8 }, { 3, -1, 10, 8 }, { 3, 0, 11, 7 },
+		{ 3, 1, 11, 7 }, { 4, -1, 11, 7 }, { 4, 0, 12, 6 }, { 5, -1, 12, 6 },
+		{ 5, 0, 13, 5 }, { 5, 1, 13, 5 },
+	};
+	for (const auto& Vector : Table)
+	{
+		const int nHeight = nRowHeight * Vector.nRows + Vector.nExtra;
+		INFO("viewport " << nHeight << " row " << nRowHeight);
+		RECT Window{};
+		REQUIRE(::GetWindowRect(Fixture.Hwnd(), &Window) != FALSE);
+		::MoveWindow(Fixture.Hwnd(), 0, 0, Window.right - Window.left,
+			(Window.bottom - Window.top) + nHeight - Fixture.Control().ViewportHeightDip(), TRUE);
+		REQUIRE(Fixture.Control().ViewportHeightDip() == nHeight);
+
+		::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 9, 0);
+		::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_NEXT, 0);
+		REQUIRE(Fixture.CurrentRow() == Vector.nDown);
+		// 행이 뷰포트보다 높으면 원본은 도착 행의 위쪽을 보인다(vh=85 -> 860 = 10 x 86).
+		if (nHeight < nRowHeight) { REQUIRE(Fixture.Offset() == Vector.nDown * nRowHeight); }
+		::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 9, 0);
+		::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_PRIOR, 0);
+		REQUIRE(Fixture.CurrentRow() == Vector.nUp);
+	}
+
+	// 다섯 행이 들어가는 높이의 양 끝: 넘치는 만큼은 첫 행·마지막 행에서 멎고 새 행이 보인다.
+	::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 18, 0);
+	::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_NEXT, 0);
+	REQUIRE(Fixture.CurrentRow() == 19);
+	require_row_visible(Fixture.Control(), 19);
+	::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 1, 0);
+	::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_PRIOR, 0);
+	REQUIRE(Fixture.CurrentRow() == 0);
+	REQUIRE(Fixture.Offset() == 0);
+	// 도착 행은 스크롤 위치와 무관하다(실측 시작=zero/max 두 줄이 같은 행을 낸다).
+	::SendMessageW(Fixture.Hwnd(), LB_SETCURSEL, 9, 0);
+	Fixture.Control().ScrollToPixel(0);
+	::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_NEXT, 0);
+	REQUIRE(Fixture.CurrentRow() == 13);
+	require_row_visible(Fixture.Control(), 13);
+}
+
+TEST_CASE("W4 scrolling under a resting pointer moves the hover row and its tooltip to the card below it",
+	"[W4-wheel][WTL-CAP-RE-002][WTL-CAP-FI-059]")
+{
+	// PySide6 실측(probes/w4_agg_qt_scroll_hover.log): 커서를 세워 두고 막대·휠·Home/End 로
+	// 스크롤하면 강조는 늘 커서 아래 행이고, 커서가 밖이면 옛 강조를 그대로 둔다(w4_agg_qt_followup.log).
+	C_WHEEL_FIXTURE Fixture(40);
+	C_CARD_LIST& List = Fixture.Control();
+	const HWND hList = Fixture.Hwnd();
+	const C_NO_MODIFIER_SCOPE NoKeys;
+	const int nRowHeight = List.RowHeightDip();
+	std::vector<std::size_t> Shown;
+	int nHidden = 0;
+	List.SetTooltipShower([&Shown](std::size_t _nRow, const std::wstring&, POINT)
+		{ Shown.push_back(_nRow); });
+	List.SetTooltipHider([&nHidden]() { ++nHidden; });
+	const auto Hovered = [&List]()
+	{
+		REQUIRE(List.Render());
+		std::vector<std::size_t> Rows;
+		for (const auto& Row : List.LastFrame().Rows) { if (Row.bHovered) { Rows.push_back(Row.nRow); } }
+		return(Rows);
+	};
+	const POINT Rest{ 40, nRowHeight + 10 };
+	const auto UnderPointer = [&List, Rest]()
+	{
+		const auto nRow = List.HitTestRow(Rest);
+		REQUIRE(nRow.has_value());
+		return(std::vector<std::size_t>{ *nRow });
+	};
+
+	::SendMessageW(hList, WM_MOUSEMOVE, 0, pack_point(Rest));
+	REQUIRE(Hovered() == std::vector<std::size_t>{ 1 });
+	const int nHiddenBefore = nHidden;
+	List.ScrollToPixel(2 * nRowHeight);
+	REQUIRE(Hovered() == std::vector<std::size_t>{ 3 });
+	REQUIRE(nHidden > nHiddenBefore);
+	// 이동 없이 뒤늦게 뜨는 툴팁도 커서 아래 카드의 것이어야 한다.
+	::SendMessageW(hList, WM_MOUSEHOVER, 0, pack_point(Rest));
+	REQUIRE(Shown == std::vector<std::size_t>{ 3 });
+
+	::SendMessageW(hList, WM_KEYDOWN, VK_END, 0);
+	REQUIRE(Hovered() == UnderPointer());
+	REQUIRE(UnderPointer().front() > 3);
+	::SendMessageW(hList, WM_KEYDOWN, VK_HOME, 0);
+	REQUIRE(Hovered() == std::vector<std::size_t>{ 1 });
+	send_wheel(hList, -12 * WHEEL_TICK_ANGLE);
+	REQUIRE(Fixture.Offset() > 0);
+	REQUIRE(Hovered() == UnderPointer());
+	List.CancelPendingBrowse();
+
+	// 캡처 중처럼 뷰포트 밖 좌표가 온 뒤의 스크롤은 강조를 옮기지 않는다.
+	List.ScrollToPixel(0);
+	const POINT Outside{ -5, nRowHeight + 10 };
+	::SendMessageW(hList, WM_MOUSEMOVE, 0, pack_point(Outside));
+	REQUIRE(Hovered() == std::vector<std::size_t>{ 1 });
+	List.ScrollToPixel(nRowHeight);
+	REQUIRE(Hovered() == std::vector<std::size_t>{ 1 });
+
+	::SendMessageW(hList, WM_MOUSELEAVE, 0, 0);
+	REQUIRE(Hovered().empty());
+	List.ScrollToPixel(0);
+	REQUIRE(Hovered().empty());
+}
+
+TEST_CASE("W4 card list drops projection deltas nobody reads so selection does not accumulate",
+	"[W4-select]")
+{
+	// 제품에는 델타를 읽는 쪽이 없다 - 컨트롤이 비우지 않으면 선택할 때마다 id 사본이 쌓인다.
+	C_WHEEL_FIXTURE Fixture(12, true);
+	{
+		const C_MODIFIER_SCOPE Shift({ VK_SHIFT });
+		for (int nStep = 0; nStep < 5; ++nStep)
+		{
+			::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_DOWN, 0);
+		}
+	}
+	REQUIRE(Fixture.Selected().size() == 6);
+	REQUIRE(Fixture.ProjectionRef().TakeSelectionDeltas().empty());
+	{
+		// Ctrl+방향키는 현재 카드만 옮기지만 기록에는 선택 전체의 사본이 남는다.
+		const C_MODIFIER_SCOPE Ctrl({ VK_CONTROL });
+		::SendMessageW(Fixture.Hwnd(), WM_KEYDOWN, VK_DOWN, 0);
+	}
+	REQUIRE(Fixture.Selected().size() == 6);
+	REQUIRE(Fixture.ProjectionRef().TakeSelectionDeltas().empty());
+	::SendMessageW(Fixture.Hwnd(), WM_RBUTTONDOWN, MK_RBUTTON,
+		pack_point({ 40, Fixture.Control().RowHeightDip() + 10 }));
+	REQUIRE(Fixture.ProjectionRef().TakeSelectionDeltas().empty());
+	send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE);
+	REQUIRE(Fixture.ProjectionRef().TakeSelectionDeltas().empty());
+	Fixture.ProjectionRef().SetSortMode(domain::E_CARD_LIST_SORT_MODE::Capture);
+	Fixture.Control().OnProjectionChanged();
+	REQUIRE(Fixture.ProjectionRef().TakeSelectionDeltas().empty());
+	REQUIRE(Fixture.ProjectionRef().TakeDeltas().empty());
 	Fixture.Control().CancelPendingBrowse();
 }

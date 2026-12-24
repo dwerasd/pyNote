@@ -1350,6 +1350,9 @@ std::optional<domain::CardDragSessionToken> C_CARD_LIST::ArmedDeleteToken() cons
 S_DIP_RECT C_CARD_LIST::DeleteZoneRectDip() const
 {
 	// CEILING: 드래그 중 자동 스크롤 없음 — Qt QAbstractItemView.autoScroll 등가 미이식(추적표 행 없음), 삭제 존 여백 단언의 근거만 기록
+	// (원본은 가장자리 16px 안에서 커서를 세워 두면 1~21px 만 밀리고 멎고, 그 안에서 움직이면
+	// 움직일 때마다 다시 민다(200ms 간격 8회에 57px) - 실측 probes/w4_agg_qt_scroll_auto.log.
+	// 드래그 중 스크롤은 휠 줄 스크롤이 맡는다.)
 	// (원본 주석 document_page.py:958~959 는 좌우·하단 여백을 autoscroll edge 를 열어 두기
 	// 위한 것으로 설명한다 - 여백 값은 이식되고 그 근거는 이식되지 않는다.)
 	// 원본 _position_delete_drop_zone(document_page.py:953~967)의 축자 이식이다. 기준 사각은
@@ -1374,20 +1377,37 @@ S_DIP_RECT C_CARD_LIST::DeleteZoneRectDip() const
 	return(S_DIP_RECT{ nX - nInsetX, nY - nInsetY, nWidth, nHeight });
 }
 
-int C_CARD_LIST::ScrollLinesForWheel(int _nDelta) const
+bool C_CARD_LIST::scroll_lines_by_wheel_(int _nDelta)
 {
 	UINT nLines = 3;
 	if (!::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &nLines, 0)) { nLines = 3; }
 	const int nViewport = this->ViewportHeightDip();
-	if (nViewport <= 0) { return(0); }
+	if (nViewport <= 0) { return(false); }
 	// Qt QAbstractSliderPrivate::scrollByDelta 의 줄 갈래다 - singleStep 은 행 높이다.
 	const double dDelta = static_cast<double>(nLines) *
 		(-static_cast<double>(_nDelta) / 120.0) * static_cast<double>(this->RowHeightDip());
-	// Qt 는 절사한 뒤 한 페이지(pageStep = 뷰포트 높이)로 묶는다. SPI 가 돌려주는
+	// 절사하고 남은 소수는 다음 이벤트로 넘기고 방향이 바뀌면 버린다(실측
+	// probes/w4_agg_qt_followup.log: -30 네 번 = 258, -1 열 번 = 21).
+	if (m_dLineScrollRemainder * dDelta < 0.0) { m_dLineScrollRemainder = 0.0; }
+	m_dLineScrollRemainder += dDelta;
+	const double dWhole = std::trunc(m_dLineScrollRemainder);
+	m_dLineScrollRemainder -= dWhole;
+	// 한 이벤트는 한 페이지(pageStep = 뷰포트 높이)를 넘지 않는다. SPI 가 돌려주는
 	// WHEEL_PAGESCROLL(0xFFFFFFFF)도 여기서 한 화면으로 접힌다(spec §3.1.12).
-	const double dBounded = (std::clamp)(dDelta,
-		-static_cast<double>(nViewport), static_cast<double>(nViewport));
-	return(static_cast<int>(dBounded));
+	const int nBy = static_cast<int>((std::clamp)(dWhole,
+		-static_cast<double>(nViewport), static_cast<double>(nViewport)));
+	const int nBefore = m_nScrollOffsetDip;
+	this->ScrollToPixel(nBefore + nBy);
+	if (m_nScrollOffsetDip != nBefore) { return(true); }
+	// 한 픽셀을 못 채웠어도 그 방향에 갈 곳이 남았으면 수락이다. 끝이면 나머지를 버리고 넘긴다.
+	const int nMaximum = (std::max)(0, this->ContentHeightDip() - nViewport);
+	if (nBy == 0 && ((m_dLineScrollRemainder > 0.0 && nBefore < nMaximum) ||
+		(m_dLineScrollRemainder < 0.0 && nBefore > 0)))
+	{
+		return(true);
+	}
+	m_dLineScrollRemainder = 0.0;
+	return(false);
 }
 
 std::optional<std::string> C_CARD_LIST::PendingBrowseCardId() const
@@ -1575,6 +1595,35 @@ void C_CARD_LIST::ScrollToPixel(int _nOffsetDip)
 	m_nScrollOffsetDip = nTarget;
 	this->update_scroll_bar_();
 	if (this->IsWindow()) { this->Invalidate(FALSE); }
+	// Qt verticalScrollbarValueChanged 는 커서가 뷰포트 안이면 강조 행을 다시 잡는다
+	// (실측 probes/w4_agg_qt_scroll_hover.log). 밖이면 옛 강조를 그대로 둔다(같은 폴더
+	// w4_agg_qt_followup.log). 커서 좌표는 마지막 WM_MOUSEMOVE 의 것이다.
+	// CEILING: 드래그 중에는 다시 잡지 않는다 - 그동안 커서 좌표는 이동 메시지로 오지 않는다.
+	if (m_HoverPoint && !m_DragSession && m_HoverPoint->x >= 0 && m_HoverPoint->x < this->ViewportWidthDip() &&
+		m_HoverPoint->y >= 0 && m_HoverPoint->y < this->ViewportHeightDip())
+	{
+		this->set_hover_row_(this->row_at_dip_(m_HoverPoint->y));
+	}
+}
+
+void C_CARD_LIST::set_hover_row_(std::optional<std::size_t> _nRow)
+{
+	if (_nRow == m_nHoverRow) { return; }
+	this->invalidate_row_(m_nHoverRow, { E_CARD_INVALIDATION_ROLE::Hover });
+	m_nHoverRow = _nRow;
+	this->invalidate_row_(m_nHoverRow, { E_CARD_INVALIDATION_ROLE::Hover });
+	// 호버 행이 바뀌면(사라짐 포함) 켜져 있던 툴팁을 숨긴다 - 여섯 숨김 트리거 중 하나
+	// (spec §3.2.6).
+	if (m_TooltipHider) { m_TooltipHider(); }
+}
+
+void C_CARD_LIST::discard_unread_deltas_()
+{
+	// CEILING: 컨트롤은 델타를 읽지 않고 전체를 다시 그린다 - 버리지 않으면 선택할 때마다
+	// 쌓인다. 델타 소비로 바꾸는 날 이 함수를 걷고 읽는 쪽이 비운다.
+	if (!m_pProjection) { return; }
+	(void)m_pProjection->TakeSelectionDeltas();
+	(void)m_pProjection->TakeDeltas();
 }
 
 void C_CARD_LIST::EnsureVisible(std::size_t _nRow)
@@ -1587,7 +1636,8 @@ void C_CARD_LIST::EnsureVisible(std::size_t _nRow)
 	if (nTop < m_nScrollOffsetDip) { this->ScrollToPixel(nTop); return; }
 	const int nBottom = nTop + nRowHeight;
 	const int nViewport = this->ViewportHeightDip();
-	if (nBottom > m_nScrollOffsetDip + nViewport) { this->ScrollToPixel(nBottom - nViewport); }
+	// 행이 뷰포트보다 높으면 아래를 맞추지 않고 위쪽을 보인다(실측 w4_agg_qt_scroll_edge.log vh=40·85).
+	if (nBottom > m_nScrollOffsetDip + nViewport) { this->ScrollToPixel((std::min)(nTop, nBottom - nViewport)); }
 }
 
 void C_CARD_LIST::update_scroll_bar_()
@@ -1717,6 +1767,8 @@ void C_CARD_LIST::set_anchor_(std::optional<std::size_t> _nRow)
 void C_CARD_LIST::observe_current_()
 {
 	if (m_pProjection && m_pProjection->CurrentCardId()) { m_bCurrentObserved = true; }
+	// 선택·현재를 바꾸는 경로가 모두 여기를 지난다.
+	this->discard_unread_deltas_();
 }
 
 void C_CARD_LIST::select_row_additive_(std::size_t _nRow)
@@ -1775,17 +1827,17 @@ std::vector<std::string> C_CARD_LIST::band_rows_(int _nCursorYdip) const
 
 std::size_t C_CARD_LIST::page_row_(std::size_t _nCurrentRow, bool _bDown) const
 {
-	// CEILING: 스크롤되는 목록의 PageUp/Down 행 선택은 Qt closestIndex 미이식, 근사다
-	// (전 행이 한 화면에 보이는 오라클 K1/K7 조건에서는 정확히 마지막/첫 행이 된다).
+	// Qt QListView 의 한 페이지는 "온전히 들어가는 행 수 - 1" 이고 스크롤 위치와 무관하다
+	// (실측 probes/w4_agg_qt_scroll_page.log, _edge.log). 두 행이 안 들어가는 높이에서는
+	// 제자리이고, 뷰포트가 한 행 이하로 줄면 한 행씩 간다 - 셋 다 실측값이다.
 	const std::size_t nCount = this->RowCount();
 	const int nRowHeight = this->RowHeightDip();
 	if (nCount == 0 || nRowHeight <= 0) { return(0); }
-	const long long nTop = static_cast<long long>(_nCurrentRow) * nRowHeight;
-	const long long nStep = (std::max)(0, this->ViewportHeightDip() - 1);
-	const long long nPoint = nTop + (_bDown ? nStep : -nStep);
-	if (nPoint < 0) { return(0); }
-	if (nPoint >= static_cast<long long>(nCount) * nRowHeight) { return(nCount - 1); }
-	return(static_cast<std::size_t>(nPoint / nRowHeight));
+	const int nViewport = this->ViewportHeightDip();
+	const std::size_t nStep = nViewport <= nRowHeight ? 1 :
+		static_cast<std::size_t>(nViewport / nRowHeight - 1);
+	if (_bDown) { return((std::min)(nCount - 1, _nCurrentRow + nStep)); }
+	return(_nCurrentRow > nStep ? _nCurrentRow - nStep : 0);
 }
 
 void C_CARD_LIST::apply_selection_command_(E_CARD_SELECTION_COMMAND _eCommand,
@@ -2527,8 +2579,10 @@ bool C_CARD_LIST::ensure_target_()
 
 void C_CARD_LIST::handle_device_lost_()
 {
-	m_pDevice->HandleDeviceLost();
-	m_Target.RecreateAfterDeviceLost();
+	// 장치를 못 되살렸으면 스왑체인을 다시 세울 토대가 없다(널 장치 역참조).
+	// CEILING: 막는 것은 이 역참조뿐이다 - 하드웨어와 WARP 가 모두 실패하면 이 목록은 스스로
+	// 다시 시도하지 않는다(render_ 의 한 번 규칙). 상향 경로 = 실패 때 대상과 규칙을 함께 되돌리기.
+	if (m_pDevice->HandleDeviceLost()) { m_Target.RecreateAfterDeviceLost(); }
 	m_pBrushCache->OnDeviceLost();
 	::InvalidateRect(this->m_hWnd, nullptr, FALSE);
 }
@@ -2758,16 +2812,8 @@ LRESULT C_CARD_LIST::OnMouseMove(UINT, WPARAM _wParam, LPARAM _lParam, BOOL&)
 	// !m_bTrackingMouse 가드로만 첫 진입에서 무장한다(spec §3.2.5).
 	if (!m_bTrackingMouse) { this->arm_hover_tracking_(); }
 	const POINT Point = this->point_from_lparam_(_lParam);
-	const std::optional<std::size_t> nRow = this->row_at_dip_(Point.y);
-	if (nRow != m_nHoverRow)
-	{
-		this->invalidate_row_(m_nHoverRow, { E_CARD_INVALIDATION_ROLE::Hover });
-		m_nHoverRow = nRow;
-		this->invalidate_row_(m_nHoverRow, { E_CARD_INVALIDATION_ROLE::Hover });
-		// 호버 행이 바뀌면(사라짐 포함) 켜져 있던 툴팁을 숨긴다 - 여섯 숨김 트리거 중 하나
-		// (spec §3.2.6).
-		if (m_TooltipHider) { m_TooltipHider(); }
-	}
+	m_HoverPoint = Point;
+	this->set_hover_row_(this->row_at_dip_(Point.y));
 	if ((_wParam & MK_LBUTTON) == 0 || !m_bPressActive || m_bDragConsumedPress) { return(0); }
 
 	const int nManhattan = manhattan_dip(Point, m_PressPoint);
@@ -3029,11 +3075,9 @@ LRESULT C_CARD_LIST::OnMouseWheel(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 	// MK_* 에는 Alt·Win 비트가 없다 - 키 상태 표에서 읽는다(S2 §3.1.3 과 같은 규칙).
 	const bool bAlt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
 	const bool bMeta = ((::GetKeyState(VK_LWIN) | ::GetKeyState(VK_RWIN)) & 0x8000) != 0;
-	// 비소비 분기(원본 wheelEvent 의 네 이접지): 빈 목록·0 각·수식키 중 Alt/Win.
-	// Alt 는 Windows QPA 가 세로 휠을 수평으로 바꿔 넣어(오라클 P13) 원본이 가로 스크롤바
-	// (범위 0)로 흘려보내고 미수락으로 끝난다. Win 키는 원본이 줄 스크롤로 흘리는데,
-	// 여기서는 "탐색이 소비하지 않는다" 까지만 보장한다(줄 스크롤 잔여 = CAP-FI-064 부분).
-	if (!m_pProjection || !m_pWheel || this->RowCount() == 0 || nDelta == 0 || bAlt || bMeta)
+	// 비소비 분기: 빈 목록·0 각·Alt. Alt 는 Windows QPA 가 세로 휠을 수평으로 바꿔 넣어
+	// (오라클 P13) 원본이 가로 스크롤바(범위 0)로 흘려보내고 미수락으로 끝난다.
+	if (!m_pProjection || !m_pWheel || this->RowCount() == 0 || nDelta == 0 || bAlt)
 	{
 		// DefWindowProc 이 WM_MOUSEWHEEL 을 부모로 올린다 - Qt "미수락 -> 부모에게" 의 쌍둥이다.
 		_bHandled = FALSE;
@@ -3048,20 +3092,19 @@ LRESULT C_CARD_LIST::OnMouseWheel(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 		// Qt 는 int(offset * pageStep) 로 절사한다(L2 감사 프로브: -13 -> 75, -17 -> 98).
 		const int nBy = (std::clamp)(static_cast<int>(
 			static_cast<double>(nDelta) * nViewport / 120.0), -nViewport, nViewport);
+		m_dLineScrollRemainder = 0.0;
 		this->ScrollToPixel(m_nScrollOffsetDip - nBy);
 		// 값이 바뀌지 않으면 Qt 는 수락하지 않는다(P4/P11) - 부모가 처리 기회를 갖는다.
 		if (m_nScrollOffsetDip == nBefore) { _bHandled = FALSE; }
 		return(0);
 	}
-	if (m_DragSession)
+	if (m_DragSession || bMeta)
 	{
-		// 원본 wheelEvent 의 네 번째 이접지(_active_drag_token is not None)다 - 수식키·0 각·
-		// 빈 목록 뒤, 탐색 앞이다. super().wheelEvent 가 Qt 줄 스크롤로 흘린다(spec §3.1.12).
+		// 원본 wheelEvent 의 네 번째 이접지(_active_drag_token is not None)와 Win 키다 - 0 각·
+		// 빈 목록 뒤, 탐색 앞이다. super().wheelEvent 가 Qt 줄 스크롤로 흘린다(spec §3.1.12,
+		// Win 키 실측 = probes/w4_agg_qt_wheel_meta_offscreen.log. Ctrl/Shift 가 겹치면 위의 페이지다).
 		// 탐색 기계는 아예 돌지 않으므로 현재 행·대기 카드·잔여 각이 그대로 남는다.
-		const int nBeforeOffset = m_nScrollOffsetDip;
-		this->ScrollToPixel(m_nScrollOffsetDip + this->ScrollLinesForWheel(nDelta));
-		// 값이 바뀌지 않으면 Qt 는 수락하지 않는다(S3 §3.1.3.2 와 같은 규칙).
-		if (m_nScrollOffsetDip == nBeforeOffset) { _bHandled = FALSE; }
+		if (!this->scroll_lines_by_wheel_(nDelta)) { _bHandled = FALSE; }
 		return(0);
 	}
 	const int nBefore = m_pWheel->AngleRemainder();
@@ -3158,6 +3201,7 @@ LRESULT C_CARD_LIST::OnChar(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 LRESULT C_CARD_LIST::OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&)
 {
 	m_bTrackingMouse = false;
+	m_HoverPoint.reset();
 	const std::optional<std::size_t> nRow = m_nHoverRow;
 	m_nHoverRow.reset();
 	this->invalidate_row_(nRow, { E_CARD_INVALIDATION_ROLE::Hover });
@@ -3288,6 +3332,7 @@ LRESULT C_CARD_LIST::OnDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_bTargetReady = false;
 	m_bRecoveringDevice = false;
 	m_bTrackingMouse = false;
+	m_HoverPoint.reset();
 	m_nHoverRow.reset();
 	if (::GetCapture() == this->m_hWnd) { ::ReleaseCapture(); }
 	this->reset_press_state_();
