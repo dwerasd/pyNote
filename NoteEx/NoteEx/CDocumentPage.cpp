@@ -137,6 +137,20 @@ namespace
 		::CharLowerBuffW(_sPath.data(), static_cast<DWORD>(_sPath.size()));
 		return(utf8(std::move(_sPath)));
 	}
+
+	// 원본 _ask_drag_delete_choice 의 세 단추 라벨이다. comctl32 v6 TaskDialog 를 쓸 수 없어
+	// MessageBox 가 활성화될 때 단추 글자만 바꾼다.
+	LRESULT CALLBACK label_drag_delete_box(int _nCode, WPARAM _wParam, LPARAM _lParam)
+	{
+		const HWND hBox = reinterpret_cast<HWND>(_wParam);
+		if (_nCode == HCBT_ACTIVATE && ::GetDlgItem(hBox, IDYES))
+		{
+			::SetDlgItemTextW(hBox, IDYES, L"저장 후 삭제");
+			::SetDlgItemTextW(hBox, IDNO, L"그대로 삭제");
+			::SetDlgItemTextW(hBox, IDCANCEL, L"취소");
+		}
+		return(::CallNextHookEx(nullptr, _nCode, _wParam, _lParam));
+	}
 }
 
 struct C_DOCUMENT_PAGE::S_STATE
@@ -556,7 +570,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 			// 원본 open_card: 카드 화면으로 돌아와 행을 먼저 드러낸 뒤 연다. 새 초안의 커서는 0 이다.
 			if (pOwner->IsHistoryVisible()) { pOwner->FocusCardList(); }
 			pOwner->RevealCard(Execution.CreatedCardIds.front());
-			if (this->open_card(Execution.CreatedCardIds.front(), true)) { Editor.SetCursorPosition(0); }
+			// 원본 except BaseException 자리 - 연결 중 예외도 드롭 대상 COM 호출 밖으로 내보내지 않는다.
+			bool bOpened = false;
+			try { bOpened = this->open_card(Execution.CreatedCardIds.front(), true); }
+			catch (const std::exception&) { bOpened = false; }
+			if (bOpened) { Editor.SetCursorPosition(0); }
 			else { ConnectionErrors.push_back(utf8(L"생성한 카드를 편집면에 연결하지 못했습니다.")); }
 		}
 		else if (Execution.ePostAction == app::E_DROP_IMPORT_POST_ACTION::RevealLastCreated)
@@ -1314,11 +1332,18 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 	// 원본 _delete_dragged_card(document_page.py:978~1036).
 	auto& State = *m_pState;
 	if (State.bCleaned) { return(false); }
+	// 원본 _error_reporter 자리 - 파일 드롭과 같은 알림 통로를 쓴다.
+	const auto Report = [&State](const wchar_t* _pszTitle, const std::wstring& _sMessage)
+		{
+			if (State.DropReporter) { State.DropReporter(State.hEditor, _pszTitle, _sMessage); }
+		};
 	// 1) 기대 리비전은 드래그 시작 시점의 값이다. 없으면 지우지 않고 끝난다.
-	// CEILING: 오류 보고("카드 삭제 실패" / "드래그 시작 시점의 카드 리비전을 확인할 수
-	// 없습니다.")는 W7 주변 UI(error reporter seam) 몫이다 - 여기서는 false 만 돌린다.
 	std::optional<std::string> sExpectedRevisionId = State.CardList.ActiveDragRevision(_sCardId);
-	if (!sExpectedRevisionId) { return(false); }
+	if (!sExpectedRevisionId)
+	{
+		Report(L"카드 삭제 실패", L"드래그 시작 시점의 카드 리비전을 확인할 수 없습니다.");
+		return(false);
+	}
 	// 2) 편집기 세션이 이 카드에 연결돼 있으면 그 초안이 discard 대상이다.
 	const bool bConnected =
 		State.sDraftId && State.sCurrentCardId && *State.sCurrentCardId == _sCardId;
@@ -1333,7 +1358,11 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 	if (!bConnected)
 	{
 		// 3) 연결돼 있지 않으면 편집 중인 초안을 먼저 보호한다. 실패하면 지우지 않는다.
-		if (!this->Protect()) { return(false); }
+		if (!this->Protect())
+		{
+			Report(L"카드 삭제 중단", L"현재 편집 중인 초안을 보호하지 못해 카드를 삭제하지 않았습니다.");
+			return(false);
+		}
 	}
 	else if (bDirty)
 	{
@@ -1342,18 +1371,19 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 		if (State.DragDelete) { eChoice = State.DragDelete(State.hEditor); }
 		else
 		{
-			// CEILING: 원본 세 버튼 라벨(저장 후 삭제 / 그대로 삭제 / 취소)은 comctl32 v6
-			// TaskDialog 가 있어야 하고 이 앱은 v6 매니페스트를 요구하지 않는다 - CanLeave 의
-			// 기본 대화상자와 같은 MB_YESNOCANCEL 근사이며 기본 단추는 취소다.
+			// 원본과 같은 세 라벨이며 기본 단추는 취소다(라벨은 label_drag_delete_box 가 건다).
 			int nChoice = IDCANCEL;
 			{
 				// 원본 상자는 ApplicationModal 이다 - 질문 중에는 다른 창도 막는다.
 				const C_THREAD_MODAL_GUARD Guard(State.hEditor);
+				const HHOOK hHook = ::SetWindowsHookExW(WH_CBT, &label_drag_delete_box, nullptr,
+					::GetCurrentThreadId());
 				nChoice = ::MessageBoxW(State.hEditor,
 					L"저장하지 않은 변경이 있습니다.\n"
-					L"예: 저장 후 삭제 / 아니요: 그대로 삭제 / 취소: 삭제하지 않음",
+					L"변경 내용을 저장한 뒤 삭제하거나 그대로 삭제할 수 있습니다.",
 					L"편집 중인 카드 삭제",
 					MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+				if (hHook) { ::UnhookWindowsHookEx(hHook); }
 			}
 			eChoice = nChoice == IDYES ? E_DRAG_DELETE_CHOICE::Save :
 				nChoice == IDNO ? E_DRAG_DELETE_CHOICE::Discard : E_DRAG_DELETE_CHOICE::Cancel;
@@ -1361,21 +1391,33 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 		if (eChoice == E_DRAG_DELETE_CHOICE::Cancel) { return(false); }
 		if (eChoice == E_DRAG_DELETE_CHOICE::Save)
 		{
-			if (!this->Save()) { return(false); }
+			if (!this->Save())
+			{
+				Report(L"카드 삭제 중단", L"변경 내용을 저장하지 못해 카드를 삭제하지 않았습니다.");
+				return(false);
+			}
 			// 저장 뒤에는 리비전이 올라간다 - 기대 리비전을 다시 읽는다.
 			domain::S_CARD Saved;
 			if (State.pRepositories->GetCard(_sCardId, &Saved) != storage::E_REPO_RESULT::Ok ||
-				Saved.nDeletedAtUs) { return(false); }
+				Saved.nDeletedAtUs)
+			{
+				Report(L"카드 삭제 중단", L"저장 뒤 카드 상태를 다시 확인하지 못했습니다.");
+				return(false);
+			}
 			sExpectedRevisionId = Saved.sCurrentRevisionId;
 		}
 	}
 	// 5) soft delete. 초안은 discard 로 넘어가므로 아래 해제 경로가 다시 보호하지 않는다.
 	domain::S_CARD Deleted;
-	if (State.pCardService->SoftDelete(_sCardId, sExpectedRevisionId, false, sDiscardDraftId,
-		&Deleted) != app::E_CARD_SERVICE_RESULT::Ok)
+	const app::E_CARD_SERVICE_RESULT eDeleted = State.pCardService->SoftDelete(
+		_sCardId, sExpectedRevisionId, false, sDiscardDraftId, &Deleted);
+	if (eDeleted != app::E_CARD_SERVICE_RESULT::Ok)
 	{
-		// CEILING: CAS 거부("카드 삭제 거부")와 그 밖의 실패("카드 삭제 실패")를 나누어
-		// 알리는 자리는 W7 주변 UI 몫이다.
+		if (eDeleted == app::E_CARD_SERVICE_RESULT::Conflict)
+		{
+			Report(L"카드 삭제 거부", L"다른 창에서 카드가 변경되어 삭제하지 않았습니다.");
+		}
+		else { Report(L"카드 삭제 실패", L"카드를 삭제하지 못했습니다."); }
 		return(false);
 	}
 	// 6) 연결돼 있었으면 삭제된 카드의 세션을 놓고 편집면으로 포커스를 옮긴다.

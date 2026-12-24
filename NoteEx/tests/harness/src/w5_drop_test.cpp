@@ -558,7 +558,7 @@ namespace
 			m_Drafts = std::make_unique<app::C_DRAFT_COORDINATOR>(Store, 2000,
 				[this]() { return(++m_nClock); }, [this]() { return(++m_nClock); },
 				[this]() { return(++m_nClock * 1000); },
-				[this]() { ++nDraftIds; return(this->next_id_("draft")); });
+				[this]() { ++nDraftIds; if (OnDraftId) { OnDraftId(); } return(this->next_id_("draft")); });
 			m_Save = std::make_unique<app::C_SAVE_COORDINATOR>(m_Database, m_Repositories, *m_Drafts,
 				[this]() { return(++m_nClock); }, [this]() { return(this->next_id_("save")); });
 			m_hLeft = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
@@ -728,6 +728,8 @@ namespace
 		int nDraftIds{ 0 };
 		Errors_t Errors;
 		std::function<void()> OnPrompt;
+		// 초안 ID 를 만드는 자리(카드 연결 중)의 장애 주입이다.
+		std::function<void()> OnDraftId;
 	};
 
 	void require_creation_sources(C_PAGE& _Fixture, const domain::S_CARD& _Card,
@@ -890,8 +892,8 @@ TEST_CASE("PLAN-W5-0027 text mime drop uses paste source", "[W5-drop][WTL-CAP-FI
 	REQUIRE(Cards.front().sBody == to_utf8(L"드롭 본문"));
 }
 
-// 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_on_empty_surface_with_text_preserves_widget_text (본문·카드 절반 - 카드 없는 NEW 초안 단언은 W6)
-TEST_CASE("W5 file drop keeps typed whitespace and creates one card per file", "[W5-drop]")
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_on_empty_surface_with_text_preserves_widget_text (본문·카드 절반 - 카드 없는 NEW 초안은 네이티브에 없다)
+TEST_CASE("PLAN-W5-0015 file drop on the unconnected surface keeps the typed text", "[W5-drop][PLAN-W5-0015]")
 {
 	C_PAGE Fixture;
 	for (int i = 0; i < 3; ++i) { ::SendMessageW(Fixture.Hwnd(), WM_CHAR, L' ', 1); }
@@ -905,6 +907,48 @@ TEST_CASE("W5 file drop keeps typed whitespace and creates one card per file", "
 	REQUIRE_FALSE(Fixture.HasSession());
 	REQUIRE(Fixture.Text() == "   ");
 	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ to_utf8(L"첫 파일"), to_utf8(L"둘째 파일") });
+}
+
+namespace
+{
+	// 원본 두 매개변수 행의 공통 몸통: 저장된 카드가 연결된 채 파일 하나를 놓고 새 카드 연결만 깨뜨린다.
+	void check_failed_connection(const std::function<void(C_PAGE&)>& _Break)
+	{
+		C_PAGE Fixture;
+		Fixture.Type(L"clean card");
+		REQUIRE(Fixture.Page().Save());
+		const auto Before = Fixture.Cards();
+		REQUIRE(Before.size() == 1);
+		const auto Path = Fixture.File(L"broken.txt", std::wstring(L"연결 실패 카드"));
+		_Break(Fixture);
+
+		REQUIRE(Fixture.Drop({ hdrop_blob({ Path }) }).All(DROPEFFECT_COPY));
+
+		const auto Cards = Fixture.Cards();
+		REQUIRE(Cards.size() == 2);
+		CHECK(Cards.back().eSource == domain::E_CARD_SOURCE::Import);
+		CHECK(Cards.back().sBody == to_utf8(L"연결 실패 카드"));
+		CHECK(Cards.front().sBody == Before.front().sBody);
+		CHECK_FALSE(Fixture.HasSession());
+		CHECK(Fixture.Text().empty());
+		CHECK(Fixture.Errors == C_PAGE::Errors_t{ { L"파일 드롭 실패",
+			L"생성/연결 실패:\n- 생성한 카드를 편집면에 연결하지 못했습니다." } });
+	}
+}
+
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_single_import_draft_coordinator_return_and_exception_failures[return]
+TEST_CASE("PLAN-W6-0034 a refused draft open leaves an empty editor and reports once", "[W5-drop][PLAN-W6-0034]")
+{
+	check_failed_connection([](C_PAGE& _Fixture) { _Fixture.Flaky().bFailList = true; });
+}
+
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_single_import_draft_coordinator_return_and_exception_failures[exception]
+TEST_CASE("PLAN-W6-0035 a throwing draft open leaves an empty editor and reports once", "[W5-drop][PLAN-W6-0035]")
+{
+	check_failed_connection([](C_PAGE& _Fixture)
+		{
+			_Fixture.OnDraftId = []() { throw std::runtime_error("injected draft open"); };
+		});
 }
 
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_single_success_among_multiple_files_still_connects_editor
