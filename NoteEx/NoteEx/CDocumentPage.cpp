@@ -331,6 +331,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Opened.Session) { return(false); }
 		sDraftId = Opened.Session->sDraftId;
 		sCurrentCardId = Card.sId;
+		// 앞 카드의 저장 실패 표시를 넘겨받지 않는다.
+		bCardSaveFailed = false;
 		if (_bReplaceEditor) { this->set_editor_text(Opened.Session->sText); }
 		// 새로 만들어진 카드는 이 갱신 뒤에야 프로젝션에 들어온다 - 선택은 그 다음이다.
 		// 원본의 열기는 모델을 리셋하지 않는다.

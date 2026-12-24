@@ -811,6 +811,8 @@ LRESULT C_MAIN::OnGlobalSearch(WORD, WORD, HWND, BOOL&)
 LRESULT C_MAIN::OnSaveCard(WORD, WORD, HWND, BOOL&)
 {
 	m_DocumentPage.Save();
+	// 실패한 저장은 발행이 없으므로 여기서 문안을 맞춘다.
+	this->refresh_save_state_();
 	return(0);
 }
 
@@ -830,6 +832,7 @@ LRESULT C_MAIN::OnCardList(WORD, WORD, HWND, BOOL&)
 {
 	// 원본 card_list_action -> _focus_card_list.
 	m_DocumentPage.BackToList();
+	this->refresh_save_state_();
 	return(0);
 }
 
@@ -843,6 +846,7 @@ LRESULT C_MAIN::OnBack(WORD, WORD, HWND, BOOL&)
 {
 	// 원본 back_action(Esc·Alt+Left) -> _focus_card_list. 카드 목록 명령과 같은 처분이다.
 	m_DocumentPage.BackToList();
+	this->refresh_save_state_();
 	return(0);
 }
 

@@ -516,6 +516,7 @@ TEST_CASE("a card undone to its saved text opens again after leaving it", "[W6-a
 	undo_to_clean(Window);
 	send_message(Window.m_hWnd, WM_COMMAND, MAKEWPARAM(IDM_BACK, 0), 0);
 	REQUIRE_FALSE(Window.DocumentPage().HasSession());
+	REQUIRE(status_has(Window, L"모든 변경 저장됨"));
 	REQUIRE(Fixture.Drafts(Seed.sDocumentId).empty());
 	REQUIRE(Window.OpenCard(Seed.sCardId));
 }
