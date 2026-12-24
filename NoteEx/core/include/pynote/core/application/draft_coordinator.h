@@ -1,10 +1,11 @@
-#pragma once
+﻿#pragma once
 
 #include "pynote/core/domain/models.h"
 #include "pynote/core/storage/repositories.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -18,6 +19,7 @@ namespace pynote::core::application
 	enum class E_DRAFT_DISPOSITION { Recover, Discard, Later };
 	enum class E_DRAFT_OUTCOME { Ok, NoOp, NotFound, Invalid, Corrupt, StorageFailure };
 	enum class E_DRAFT_SCHEDULER_ACTION { Arm, Cancel };
+	enum class E_DRAFT_LOG_LEVEL { Info, Warning, Error };
 
 	struct S_DRAFT_SESSION
 	{
@@ -73,6 +75,7 @@ namespace pynote::core::application
 	{
 		std::string sDraftId;
 		storage::E_REPO_RESULT eStorageResult{ storage::E_REPO_RESULT::Failed };
+		std::string sMessage{};   // 원본 str(error) - 저장 계층의 마지막 오류 문구(UTF-8)
 	};
 
 	struct S_DRAFT_EMERGENCY_PAYLOAD
@@ -115,6 +118,7 @@ namespace pynote::core::application
 			domain::S_CARD_REVISION* _pOut) = 0;
 		virtual storage::E_REPO_RESULT UpsertDraft(const domain::S_DRAFT& _Draft) = 0;
 		virtual storage::E_REPO_RESULT DeleteDraft(const std::string& _sId) = 0;
+		virtual std::string LastError() const { return {}; }
 	};
 
 	class C_REPOSITORY_DRAFT_STORE final : public I_DRAFT_STORE
@@ -132,6 +136,7 @@ namespace pynote::core::application
 			domain::S_CARD_REVISION* _pOut) override;
 		storage::E_REPO_RESULT UpsertDraft(const domain::S_DRAFT& _Draft) override;
 		storage::E_REPO_RESULT DeleteDraft(const std::string& _sId) override;
+		std::string LastError() const override;
 
 	private:
 		storage::C_DATABASE& m_Database;
@@ -145,6 +150,11 @@ namespace pynote::core::application
 	using DraftProtectedSink = std::function<void(const S_DRAFT_PROTECTED_EVENT&)>;
 	using DraftFailedSink = std::function<void(const S_DRAFT_FAILED_EVENT&)>;
 	using DraftEmergencyWriter = std::function<bool(const S_DRAFT_EMERGENCY_PAYLOAD&)>;
+	using DraftLogSink = std::function<void(E_DRAFT_LOG_LEVEL, const std::string&)>;
+
+	// 원본 write_emergency_copy: <디렉터리>/<draft_id>.json 에 UTF-8 JSON 을 덮어쓴다. 디렉터리는
+	// 부모까지 만든다(원본 기본값은 데이터베이스 파일 옆 recovery - 결선부가 정한다).
+	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory);
 
 	class C_DRAFT_COORDINATOR
 	{
@@ -156,6 +166,7 @@ namespace pynote::core::application
 			DraftFailedSink _Failed = {}, DraftEmergencyWriter _EmergencyWriter = {});
 
 		void SetIdleMs(std::int64_t _nIdleMs);
+		void SetLogSink(DraftLogSink _Log);
 		S_DRAFT_OPERATION_RESULT OpenCard(const domain::S_CARD& _Card,
 			std::optional<E_DRAFT_DISPOSITION> _Disposition = std::nullopt);
 		S_DRAFT_OPERATION_RESULT OpenNew(const std::string& _sDocumentId);
@@ -217,6 +228,8 @@ namespace pynote::core::application
 		bool hash_matches_(const domain::S_DRAFT& _Draft);
 		S_STATE state_from_draft_(const domain::S_DRAFT& _Draft, std::string _sCommittedText) const;
 		void report_failure_(const S_STATE& _State, storage::E_REPO_RESULT _eStorage);
+		S_STATE& install_state_(S_STATE _State);
+		void log_(E_DRAFT_LOG_LEVEL _eLevel, const std::string& _sMessage) const;
 
 		I_DRAFT_STORE& m_Store;
 		std::int64_t m_nIdleMs{ 0 };
@@ -229,6 +242,7 @@ namespace pynote::core::application
 		DraftProtectedSink m_Protected;
 		DraftFailedSink m_Failed;
 		DraftEmergencyWriter m_EmergencyWriter;
+		DraftLogSink m_Log;
 		std::uint64_t m_nNextGeneration{ 0 };
 		std::unordered_map<std::string, S_STATE> m_States;
 	};

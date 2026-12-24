@@ -1,15 +1,60 @@
-#include "pynote/core/application/draft_coordinator.h"
+﻿#include "pynote/core/application/draft_coordinator.h"
 
 #include "pynote/core/storage/database.h"
+#include "pynote/core/text/json_value.h"
 
 #include <algorithm>
+#include <format>
+#include <fstream>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 namespace pynote::core::application
 {
+	namespace
+	{
+		std::string u8_message(const char8_t* _pszText)
+		{
+			return reinterpret_cast<const char*>(_pszText);
+		}
+	}
+
+	std::string C_REPOSITORY_DRAFT_STORE::LastError() const { return m_Database.LastError(); }
+
+	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory)
+	{
+		return [Directory = std::move(_Directory)](const S_DRAFT_EMERGENCY_PAYLOAD& _Payload) -> bool {
+			std::error_code error;
+			std::filesystem::create_directories(Directory, error);
+			if (error) { return false; }
+
+			const auto optional_text = [](const std::optional<std::string>& _Value) {
+				return _Value ? text::JsonString(*_Value) : text::S_JSON_VALUE{};
+			};
+			text::S_JSON_VALUE root;
+			root.eKind = text::E_JSON_KIND::Object;
+			root.Set("draft_id", text::JsonString(_Payload.sDraftId));
+			root.Set("document_id", text::JsonString(_Payload.sDocumentId));
+			root.Set("card_id", optional_text(_Payload.sCardId));
+			root.Set("base_revision_id", optional_text(_Payload.sBaseRevisionId));
+			root.Set("draft_text", text::JsonString(_Payload.sDraftText));
+			root.Set("cursor_position_qchar", text::JsonInteger(_Payload.nCursorPositionQchar));
+			root.Set("written_at_us", text::JsonInteger(_Payload.nWrittenAtUs));
+			const std::string body = text::JsonDump(root, text::E_JSON_STYLE::Compact);
+
+			const std::string name = _Payload.sDraftId + ".json";
+			std::ofstream file(Directory / std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str())),
+				std::ios::binary | std::ios::trunc);
+			if (!file) { return false; }
+			file.write(body.data(), static_cast<std::streamsize>(body.size()));
+			file.close();
+			return !file.fail();
+		};
+	}
+
 	C_REPOSITORY_DRAFT_STORE::C_REPOSITORY_DRAFT_STORE(storage::C_DATABASE& _Database,
 		storage::C_REPOSITORIES& _Repositories)
 		: m_Database(_Database), m_Repositories(_Repositories) {}
@@ -95,6 +140,26 @@ namespace pynote::core::application
 		}
 	}
 
+	void C_DRAFT_COORDINATOR::SetLogSink(DraftLogSink _Log) { m_Log = std::move(_Log); }
+
+	void C_DRAFT_COORDINATOR::log_(E_DRAFT_LOG_LEVEL _eLevel, const std::string& _sMessage) const
+	{
+		if (m_Log) { m_Log(_eLevel, _sMessage); }
+	}
+
+	C_DRAFT_COORDINATOR::S_STATE& C_DRAFT_COORDINATOR::install_state_(S_STATE _State)
+	{
+		// 원본은 session·확정 본문 사전만 갈아 끼운다. 같은 ID 를 다시 열어도 붙여넣기 여부·IME·
+		// 타이머·보호 시각·중복 기록 키는 남는다(release_session 만 지운다).
+		const auto [entry, inserted] = m_States.try_emplace(_State.Session.sDraftId);
+		if (inserted) { entry->second = std::move(_State); }
+		else {
+			entry->second.Session = std::move(_State.Session);
+			entry->second.sCommittedText = std::move(_State.sCommittedText);
+		}
+		return entry->second;
+	}
+
 	void C_DRAFT_COORDINATOR::arm_(S_STATE& _State)
 	{
 		if (_State.nActiveGeneration) { this->cancel_(_State); }
@@ -152,14 +217,16 @@ namespace pynote::core::application
 				const auto discarded = this->DiscardDraft(found->sId);
 				if (discarded.eOutcome != E_DRAFT_OUTCOME::Ok) { return discarded; }
 			} else {
-				if (!this->hash_matches_(*found)) { return this->result_(E_DRAFT_OUTCOME::Corrupt); }
+				if (!this->hash_matches_(*found)) {
+					this->log_(E_DRAFT_LOG_LEVEL::Error, u8_message(
+						u8"해시가 일치하지 않는 recovery draft의 복구·편집 진입을 차단합니다: ") + found->sId);
+					return this->result_(E_DRAFT_OUTCOME::Corrupt);
+				}
 				if (!_Disposition || *_Disposition == E_DRAFT_DISPOSITION::Later) {
 					return this->result_(E_DRAFT_OUTCOME::NoOp);
 				}
-				auto state = this->state_from_draft_(*found, _Card.sBody);
-				const auto id = state.Session.sDraftId;
-				m_States[id] = std::move(state);
-				return this->session_result_(E_DRAFT_OUTCOME::Ok, m_States.at(id));
+				return this->session_result_(E_DRAFT_OUTCOME::Ok,
+					this->install_state_(this->state_from_draft_(*found, _Card.sBody)));
 			}
 		}
 
@@ -170,9 +237,7 @@ namespace pynote::core::application
 		state.Session.sBaseRevisionId = _Card.sCurrentRevisionId;
 		state.Session.sText = _Card.sBody;
 		state.sCommittedText = _Card.sBody;
-		const auto id = state.Session.sDraftId;
-		m_States[id] = std::move(state);
-		return this->session_result_(E_DRAFT_OUTCOME::Ok, m_States.at(id));
+		return this->session_result_(E_DRAFT_OUTCOME::Ok, this->install_state_(std::move(state)));
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::OpenNew(const std::string& _sDocumentId)
@@ -191,30 +256,42 @@ namespace pynote::core::application
 			return this->result_(E_DRAFT_OUTCOME::StorageFailure, listed);
 		}
 		auto found = drafts.end();
+		std::size_t newCount = 0;
 		for (auto it = drafts.begin(); it != drafts.end(); ++it) {
 			if (it->eDraftKind != domain::E_DRAFT_KIND::New) { continue; }
+			++newCount;
 			if (found == drafts.end() || std::tie(found->nUpdatedAtUs, found->sId) <
 				std::tie(it->nUpdatedAtUs, it->sId)) { found = it; }
 		}
-		S_STATE state;
 		if (found != drafts.end()) {
-			if (!this->hash_matches_(*found)) { return this->result_(E_DRAFT_OUTCOME::Corrupt); }
-			state = this->state_from_draft_(*found, "");
-		} else {
-			state.Session.sDraftId = m_IdFactory();
-			state.Session.sDocumentId = _sDocumentId;
+			if (!this->hash_matches_(*found)) {
+				this->log_(E_DRAFT_LOG_LEVEL::Error, u8_message(
+					u8"해시가 일치하지 않는 recovery draft의 복구·편집 진입을 차단합니다: ") + found->sId);
+				return this->result_(E_DRAFT_OUTCOME::Corrupt);
+			}
+			auto& installed = this->install_state_(this->state_from_draft_(*found, ""));
+			this->log_(E_DRAFT_LOG_LEVEL::Info, u8_message(u8"문서 입력기에 new recovery draft를 복원했습니다: document=")
+				+ _sDocumentId + " draft=" + found->sId);
+			if (newCount > 1) {
+				this->log_(E_DRAFT_LOG_LEVEL::Warning, u8_message(
+					u8"문서에 new recovery draft가 여러 건 있어 최신 항목을 복원했습니다: document=")
+					+ _sDocumentId + " count=" + std::to_string(newCount));
+			}
+			return this->session_result_(E_DRAFT_OUTCOME::Ok, installed);
 		}
-		const auto id = state.Session.sDraftId;
-		m_States[id] = std::move(state);
-		return this->session_result_(E_DRAFT_OUTCOME::Ok, m_States.at(id));
+		S_STATE state;
+		state.Session.sDraftId = m_IdFactory();
+		state.Session.sDocumentId = _sDocumentId;
+		return this->session_result_(E_DRAFT_OUTCOME::Ok, this->install_state_(std::move(state)));
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::UpdateSession(const std::string& _sDraftId,
 		std::string _sText, std::int64_t _nCursorPositionQchar, bool _bIncludesPaste)
 	{
+		// 원본 순서: 커서 검사가 session 조회보다 먼저다.
+		if (_nCursorPositionQchar < 0) { return this->result_(E_DRAFT_OUTCOME::Invalid); }
 		auto found = m_States.find(_sDraftId);
 		if (found == m_States.end()) { return this->result_(E_DRAFT_OUTCOME::NotFound); }
-		if (_nCursorPositionQchar < 0) { return this->result_(E_DRAFT_OUTCOME::Invalid); }
 		auto& state = found->second;
 		state.Session.sText = std::move(_sText);
 		state.Session.nCursorPositionQchar = _nCursorPositionQchar;
@@ -229,9 +306,13 @@ namespace pynote::core::application
 		if (!state.nAgeCheckpointUs) { state.nAgeCheckpointUs = now; }
 		else if (now - *state.nAgeCheckpointUs >= m_nIdleMs * 1000) {
 			(void)this->safe_protect_(_sDraftId);
+			// 보호 통지 수신자가 세션을 해제했으면 매달린 참조를 쓰지 않고 타이머도 걸지 않는다.
+			found = m_States.find(_sDraftId);
+			if (found == m_States.end()) { return this->result_(E_DRAFT_OUTCOME::Ok); }
 		}
-		if (!state.bComposing) { this->arm_(state); }
-		return this->session_result_(E_DRAFT_OUTCOME::Ok, state);
+		auto& current = found->second;
+		if (!current.bComposing) { this->arm_(current); }
+		return this->session_result_(E_DRAFT_OUTCOME::Ok, current);
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::SetImeComposing(
@@ -269,13 +350,23 @@ namespace pynote::core::application
 	void C_DRAFT_COORDINATOR::report_failure_(const S_STATE& _State,
 		storage::E_REPO_RESULT _eStorage)
 	{
-		if (m_Failed) { m_Failed({ _State.Session.sDraftId, _eStorage }); }
+		const std::string message = m_Store.LastError();
+		this->log_(E_DRAFT_LOG_LEVEL::Error,
+			u8_message(u8"recovery draft 저장에 실패했습니다: ") + _State.Session.sDraftId);
+		// 원본 순서: 비상 복사를 먼저 남기고 통지한다 - 통지 수신자가 멈추거나 세션을 풀어도
+		// 본문은 이미 파일에 있다.
 		if (m_EmergencyWriter) {
 			const S_DRAFT_EMERGENCY_PAYLOAD payload{ _State.Session.sDraftId,
 				_State.Session.sDocumentId, _State.Session.sCardId, _State.Session.sBaseRevisionId,
 				_State.Session.sText, _State.Session.nCursorPositionQchar, m_WallClockUs() };
-			try { (void)m_EmergencyWriter(payload); } catch (...) { }
+			bool bWritten = false;
+			try { bWritten = m_EmergencyWriter(payload); } catch (...) { }
+			if (!bWritten) {
+				this->log_(E_DRAFT_LOG_LEVEL::Error,
+					u8_message(u8"비상 recovery 파일 저장에도 실패했습니다: ") + payload.sDraftId);
+			}
 		}
+		if (m_Failed) { m_Failed({ _State.Session.sDraftId, _eStorage, message }); }
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::write_snapshot_(S_STATE& _State,
@@ -303,6 +394,9 @@ namespace pynote::core::application
 		const auto elapsedNs = (std::max)(std::int64_t{ 0 }, m_PerformanceClockNs() - started);
 		S_DRAFT_WRITE_MEASUREMENT measurement{ draft.sId, _Snapshot.sText.size(),
 			static_cast<double>(elapsedNs) / 1000000.0 };
+		this->log_(E_DRAFT_LOG_LEVEL::Info, u8_message(u8"draft recovery 쓰기 지연: draft=") + draft.sId
+			+ " bytes=" + std::to_string(measurement.nTextBytes)
+			+ " elapsed_ms=" + std::format("{:.3f}", measurement.dElapsedMs));
 		if (m_Protected) { m_Protected({ draft.sId, draft.nUpdatedAtUs, measurement }); }
 		auto result = this->result_(E_DRAFT_OUTCOME::Ok);
 		result.Measurement = measurement;
@@ -313,39 +407,58 @@ namespace pynote::core::application
 	{
 		auto found = m_States.find(_sDraftId);
 		if (found == m_States.end()) { return this->result_(E_DRAFT_OUTCOME::NotFound); }
-		auto& state = found->second;
-		if (!state.Session.bDirty || state.bComposing) { return this->result_(E_DRAFT_OUTCOME::NoOp); }
-		const auto current = this->snapshot_(state);
-		if (state.bWriteInProgress) {
-			state.QueuedSnapshot = current;
+		auto* pState = &found->second;
+		if (!pState->Session.bDirty || pState->bComposing) { return this->result_(E_DRAFT_OUTCOME::NoOp); }
+		const auto current = this->snapshot_(*pState);
+		if (pState->bWriteInProgress) {
+			pState->QueuedSnapshot = current;
 			return this->result_(E_DRAFT_OUTCOME::NoOp);
 		}
 
-		state.bWriteInProgress = true;
+		// 원본 finally: 쓰기 중 표시는 예외·세션 해제와 무관하게 내린다.
+		struct S_WRITE_GUARD
+		{
+			std::unordered_map<std::string, S_STATE>& States;
+			const std::string sDraftId;
+			~S_WRITE_GUARD()
+			{
+				const auto entry = States.find(sDraftId);
+				if (entry != States.end()) { entry->second.bWriteInProgress = false; }
+			}
+		} const guard{ m_States, _sDraftId };
+		pState->bWriteInProgress = true;
 		S_DRAFT_OPERATION_RESULT finalResult = this->result_(E_DRAFT_OUTCOME::NoOp);
 		std::optional<S_SNAPSHOT> pending = current;
 		while (pending) {
 			const std::string hash = m_TextHash(pending->sText);
 			const auto key = std::make_pair(hash, pending->nCursorPositionQchar);
-			if (state.LastWrittenKey && *state.LastWrittenKey == key) {
-				state.nAgeCheckpointUs = m_AgeClockUs();
+			if (pState->LastWrittenKey && *pState->LastWrittenKey == key) {
+				pState->nAgeCheckpointUs = m_AgeClockUs();
 			} else {
-				finalResult = this->write_snapshot_(state, *pending, hash);
+				finalResult = this->write_snapshot_(*pState, *pending, hash);
+				// 보호·실패 통지 수신자가 세션을 해제할 수 있으므로 다시 찾는다.
+				found = m_States.find(guard.sDraftId);
+				if (found == m_States.end()) { break; }
+				pState = &found->second;
 				if (finalResult.eOutcome == E_DRAFT_OUTCOME::StorageFailure) {
-					state.QueuedSnapshot.reset();
+					pState->QueuedSnapshot.reset();
 					break;
 				}
 			}
-			pending = std::move(state.QueuedSnapshot);
-			state.QueuedSnapshot.reset();
+			pending = std::move(pState->QueuedSnapshot);
+			pState->QueuedSnapshot.reset();
 		}
-		state.bWriteInProgress = false;
 		return finalResult;
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::safe_protect_(const std::string& _sDraftId)
 	{
-		return this->ProtectNow(_sDraftId);
+		// 원본 _protect_safely: 타이머·입력 경로의 보호 예외는 삼킨다(쓰기 실패는 이미 통지·비상
+		// 복사를 거친다).
+		try { return this->ProtectNow(_sDraftId); }
+		catch (...) {
+			return this->result_(E_DRAFT_OUTCOME::StorageFailure, storage::E_REPO_RESULT::Failed);
+		}
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::OnTimer(
@@ -388,7 +501,12 @@ namespace pynote::core::application
 				return output;
 			}
 			for (const auto& draft : drafts) {
-				if (draft.eDraftKind == domain::E_DRAFT_KIND::New || !this->hash_matches_(draft)) { continue; }
+				if (draft.eDraftKind == domain::E_DRAFT_KIND::New) { continue; }
+				if (!this->hash_matches_(draft)) {
+					this->log_(E_DRAFT_LOG_LEVEL::Error, u8_message(
+						u8"해시가 일치하지 않는 recovery draft를 복구 목록에서 차단합니다: ") + draft.sId);
+					continue;
+				}
 				S_DRAFT_RECOVERY_CANDIDATE candidate;
 				candidate.Draft = draft;
 				if (draft.sCardId) {
@@ -431,7 +549,11 @@ namespace pynote::core::application
 		}
 		if (_Disposition == E_DRAFT_DISPOSITION::Later) { return this->result_(E_DRAFT_OUTCOME::NoOp); }
 		if (_Disposition == E_DRAFT_DISPOSITION::Discard) { return this->DiscardDraft(_sDraftId); }
-		if (!this->hash_matches_(draft)) { return this->result_(E_DRAFT_OUTCOME::Corrupt); }
+		if (!this->hash_matches_(draft)) {
+			this->log_(E_DRAFT_LOG_LEVEL::Error, u8_message(
+				u8"해시가 일치하지 않는 recovery draft의 복구·편집 진입을 차단합니다: ") + draft.sId);
+			return this->result_(E_DRAFT_OUTCOME::Corrupt);
+		}
 		std::string committed;
 		if (draft.sCardId) {
 			domain::S_CARD card;
@@ -444,22 +566,24 @@ namespace pynote::core::application
 			}
 			committed = card.sBody;
 		}
-		auto state = this->state_from_draft_(draft, std::move(committed));
-		m_States[_sDraftId] = std::move(state);
-		return this->session_result_(E_DRAFT_OUTCOME::Ok, m_States.at(_sDraftId));
+		return this->session_result_(E_DRAFT_OUTCOME::Ok,
+			this->install_state_(this->state_from_draft_(draft, std::move(committed))));
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::DiscardDraft(const std::string& _sDraftId)
 	{
 		const auto deleted = m_Store.DeleteDraft(_sDraftId);
+		if (deleted != storage::E_REPO_RESULT::Ok && deleted != storage::E_REPO_RESULT::NotFound) {
+			this->log_(E_DRAFT_LOG_LEVEL::Error,
+				u8_message(u8"recovery draft 삭제에 실패했습니다: ") + _sDraftId);
+			return this->result_(E_DRAFT_OUTCOME::StorageFailure, deleted);
+		}
+		// 원본은 없는 행 삭제도 성공이라 중복 기록 키를 항상 버린다.
+		auto state = m_States.find(_sDraftId);
+		if (state != m_States.end()) { state->second.LastWrittenKey.reset(); }
 		if (deleted == storage::E_REPO_RESULT::NotFound) {
 			return this->result_(E_DRAFT_OUTCOME::NotFound, deleted);
 		}
-		if (deleted != storage::E_REPO_RESULT::Ok) {
-			return this->result_(E_DRAFT_OUTCOME::StorageFailure, deleted);
-		}
-		auto state = m_States.find(_sDraftId);
-		if (state != m_States.end()) { state->second.LastWrittenKey.reset(); }
 		return this->result_(E_DRAFT_OUTCOME::Ok);
 	}
 
@@ -474,11 +598,24 @@ namespace pynote::core::application
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::DiscardSession(const std::string& _sDraftId)
 	{
-		auto discarded = this->DiscardDraft(_sDraftId);
-		if (discarded.eOutcome != E_DRAFT_OUTCOME::Ok && discarded.eOutcome != E_DRAFT_OUTCOME::NotFound) {
-			return discarded;
+		// 원본 순서: 타이머 정지가 먼저다 - 삭제가 실패해도 버린 초안이 유휴 타이머로 다시 기록되지 않는다.
+		const auto state = m_States.find(_sDraftId);
+		if (state != m_States.end()) { this->cancel_(state->second); }
+		// 원본은 저장된 초안이 있을 때만 삭제한다(없으면 쓰기 잠금을 잡지 않는다).
+		domain::S_DRAFT existing;
+		const auto found = m_Store.GetDraft(_sDraftId, &existing);
+		if (found != storage::E_REPO_RESULT::Ok && found != storage::E_REPO_RESULT::NotFound) {
+			return this->result_(E_DRAFT_OUTCOME::StorageFailure, found);
 		}
-		return this->ReleaseSession(_sDraftId);
+		if (found == storage::E_REPO_RESULT::Ok) {
+			const auto discarded = this->DiscardDraft(_sDraftId);
+			if (discarded.eOutcome != E_DRAFT_OUTCOME::Ok && discarded.eOutcome != E_DRAFT_OUTCOME::NotFound) {
+				return discarded;
+			}
+		}
+		// 원본 release_session 은 모르는 ID 에도 조용하다.
+		(void)this->ReleaseSession(_sDraftId);
+		return this->result_(E_DRAFT_OUTCOME::Ok);
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::CompleteSave(const std::string& _sDraftId,
