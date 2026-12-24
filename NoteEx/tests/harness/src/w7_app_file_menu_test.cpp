@@ -89,7 +89,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_card_drag.py::test_export_menu_writes_selected_cards_to_one_file
-TEST_CASE("PLAN-W7-0021 the card menu export writes the selected cards to one file", "[W7-file-menu][PLAN-W7-0021]")
+TEST_CASE("PLAN-W7-0021 the card menu export writes the selected cards to one file", "[W7-file-menu][PLAN-W7-0021][WTL-CAP-FI-067]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocumentId = Fixture.CreateDocument(u8"내보내기"_s, 1);
@@ -151,7 +151,7 @@ TEST_CASE("PLAN-W7-0022 the card export proposes a timestamped name and complete
 }
 
 // 대응 원본: 없음. 원본의 _export_active_document 에는 창 수준 시험이 없다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("W7 the file menu exports the active document with the chosen newline", "[W7-file-menu]")
+TEST_CASE("W7 the file menu exports the active document with the chosen newline", "[W7-file-menu][WTL-CAP-PD-037][WTL-CAP-FI-021]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocumentId = Fixture.CreateDocument(u8"내보내기"_s, 1);
@@ -195,7 +195,7 @@ TEST_CASE("W7 the file menu exports the active document with the chosen newline"
 }
 
 // 대응 원본: 없음. 원본의 _create_backup 에는 창 수준 시험이 없다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("W7 the backup menu writes a verified copy and never overwrites one", "[W7-file-menu]")
+TEST_CASE("W7 the backup menu writes a verified copy and never overwrites one", "[W7-file-menu][WTL-CAP-FI-022]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocumentId = Fixture.CreateDocument(u8"백업"_s, 1);
@@ -225,7 +225,7 @@ TEST_CASE("W7 the backup menu writes a verified copy and never overwrites one", 
 }
 
 // 대응 원본: 없음. 원본의 _restore_backup_to_file 에는 창 수준 시험이 없다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("W7 the restore menu writes a new database and leaves existing files alone", "[W7-file-menu]")
+TEST_CASE("W7 the restore menu writes a new database and leaves existing files alone", "[W7-file-menu][WTL-CAP-FI-023]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocumentId = Fixture.CreateDocument(u8"복원"_s, 1);
@@ -280,7 +280,7 @@ TEST_CASE("W7 the restore menu writes a new database and leaves existing files a
 }
 
 // 대응 원본: 없음. 원본의 _show_first_run_notice·_show_data_location·_show_licenses 에는 창 수준 시험이 없다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("W7 the first run shows the notice once and the help menu reports it again", "[W7-file-menu]")
+TEST_CASE("W7 the first run shows the notice once and the help menu reports it again", "[W7-file-menu][WTL-CAP-FI-014][WTL-CAP-FI-032][WTL-CAP-FI-033]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();

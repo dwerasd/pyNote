@@ -214,7 +214,7 @@ TEST_CASE("PLAN-W6-0039 application history restore auto saves dirty editor befo
 
 // 대응 원본: tests/ui/test_history_view.py::test_save_conflict_signal_uses_same_committed_draft_comparison_area
 TEST_CASE("PLAN-W6-0040 application save conflict uses the same committed draft comparison area",
-	"[W6-history][PLAN-W6-0040]")
+	"[W6-history][PLAN-W6-0040][WTL-CAP-FI-089]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_SEED Seed = start(Fixture);
@@ -246,7 +246,7 @@ TEST_CASE("PLAN-W6-0040 application save conflict uses the same committed draft 
 
 // 대응 원본: 없음. 원본 mode_stack 전환과 back_action 을 실제 창에서 잇는 결선 시험이다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("W6 application history covers the workspace, saves in place and goes back to the card list",
-	"[W6-history][WTL-CAP-FI-106]")
+	"[W6-history][WTL-CAP-FI-106][WTL-CAP-FI-025]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_SEED Seed = start(Fixture);

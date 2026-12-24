@@ -118,7 +118,7 @@ namespace
 	std::wstring wide_id(const std::string& _sId) { return(std::wstring(_sId.begin(), _sId.end())); }
 }
 
-TEST_CASE("the card trash lists the deleted cards and restore returns the chosen one", "[w7-app-card-trash]")
+TEST_CASE("the card trash lists the deleted cards and restore returns the chosen one", "[w7-app-card-trash][WTL-CAP-FI-073][WTL-CAP-FI-074]")
 {
 	C_TRASH_SCENE Scene;
 	Scene.Delete({ Scene.sFirst, Scene.sSecond });
@@ -174,7 +174,7 @@ TEST_CASE("with no trash item chosen the modal trash dialog does nothing and clo
 	CHECK(Scene.App.Messages.empty());
 }
 
-TEST_CASE("purging a trashed card needs both confirmations and removes only that card", "[w7-app-card-trash]")
+TEST_CASE("purging a trashed card needs both confirmations and removes only that card", "[w7-app-card-trash][WTL-CAP-FI-075]")
 {
 	C_TRASH_SCENE Scene;
 	Scene.Delete({ Scene.sFirst, Scene.sSecond });

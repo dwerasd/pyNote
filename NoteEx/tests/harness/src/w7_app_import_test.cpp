@@ -848,7 +848,7 @@ TEST_CASE("PLAN-W7-0055 an import whose document has no owner window finishes wi
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_import_failure_routes_modal_only_to_live_request_window[file_preparation-dead_deferred_pending]
-TEST_CASE("PLAN-W7-0057 a read failure for a closed unretired request window is only logged", "[W7-import][PLAN-W7-0057]")
+TEST_CASE("PLAN-W7-0057 a read failure for a closed unretired request window is only logged", "[W7-import][PLAN-W7-0057][WTL-CAP-PL-016]")
 {
 	check_failure_route(E_FAILURE::FilePreparation, E_REQUESTER::DeadPending);
 }
@@ -924,7 +924,7 @@ TEST_CASE("PLAN-W7-0067 a live request window that moved away is left alone by t
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_reverse_order_import_completions_keep_requester_and_document_correlation
-TEST_CASE("PLAN-W7-0068 completions arriving in reverse order stay with their own window and document", "[W7-import][PLAN-W7-0068]")
+TEST_CASE("PLAN-W7-0068 completions arriving in reverse order stay with their own window and document", "[W7-import][PLAN-W7-0068][WTL-CAP-NC-029]")
 {
 	C_APP_FIXTURE Fixture;
 	std::vector<std::string> Published;
@@ -965,7 +965,7 @@ TEST_CASE("PLAN-W7-0069 closing a window that is not the last keeps the pending 
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_import_bus_disruption_keeps_publish_and_skips_stale_reveal[close]
-TEST_CASE("PLAN-W7-0071 a request window closed during the publish gets no reveal", "[W7-import][PLAN-W7-0071]")
+TEST_CASE("PLAN-W7-0071 a request window closed during the publish gets no reveal", "[W7-import][PLAN-W7-0071][WTL-CAP-PL-015]")
 {
 	C_APP_FIXTURE Fixture;
 	std::vector<std::string> Published;
@@ -1014,7 +1014,7 @@ TEST_CASE("PLAN-W7-0072 a document switch during the publish leaves the new docu
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_document_change_consumer_exception_is_logged_and_does_not_block_reveal
-TEST_CASE("PLAN-W7-0074 a throwing change consumer is logged and does not block the reveal", "[W7-import][PLAN-W7-0074]")
+TEST_CASE("PLAN-W7-0074 a throwing change consumer is logged and does not block the reveal", "[W7-import][PLAN-W7-0074][WTL-CAP-NC-030]")
 {
 	C_APP_FIXTURE Fixture;
 	std::vector<std::string> Published;

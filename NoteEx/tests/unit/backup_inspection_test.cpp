@@ -244,7 +244,7 @@ TEST_CASE("카드 본문이 현재 리비전과 다르면 거절한다", "[core]
 
 // 대응 원본: backup.py 의 _validate_text_hash (:471~474 - SHA-256 재계산).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("본문과 저장된 해시가 어긋나면 재계산으로 잡아 거절한다", "[core][storage][backup]")
+TEST_CASE("본문과 저장된 해시가 어긋나면 재계산으로 잡아 거절한다", "[core][storage][backup][WTL-CAP-PD-021][WTL-CAP-PD-032]")
 {
 	C_INSPECTION_FIXTURE Fixture("inspect_hash");
 	const std::string    sPath = Fixture.Tree().Child("hash.sqlite3");

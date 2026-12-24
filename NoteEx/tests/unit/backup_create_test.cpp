@@ -47,7 +47,7 @@ namespace
 // 대응 원본: tests/integration/test_backup.py::test_backup_restore_round_trip_preserves_cards_revisions_and_sequences
 // 의 앞단(backup.py 의 create_database_backup :109~137) - 임시 파일에 쓰고 검사한 뒤에만 게시하며
 // 임시 파일은 성공 경로에서도 지운다.
-TEST_CASE("백업 생성은 검사를 통과한 파일만 게시하고 임시 파일을 남기지 않는다", "[core][storage][backup]")
+TEST_CASE("백업 생성은 검사를 통과한 파일만 게시하고 임시 파일을 남기지 않는다", "[core][storage][backup][WTL-CAP-PD-030]")
 {
 	C_TEMP_TREE          Tree("create_ok");
 	C_PROBE_FILE_SYSTEM  FileSystem;
@@ -79,7 +79,7 @@ TEST_CASE("백업 생성은 검사를 통과한 파일만 게시하고 임시 �
 
 // 대응 원본: backup.py 의 create_database_backup (:113~114 - 기존 대상을 덮어쓰지 않는다).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("백업 생성은 기존 대상을 덮어쓰지 않는다", "[core][storage][backup]")
+TEST_CASE("백업 생성은 기존 대상을 덮어쓰지 않는다", "[core][storage][backup][WTL-CAP-PD-031]")
 {
 	C_TEMP_TREE          Tree("create_exists");
 	C_PROBE_FILE_SYSTEM  FileSystem;
@@ -143,7 +143,7 @@ TEST_CASE("임시 파일을 지우지 못하면 게시를 마쳤어도 실패로
 
 // 대응 원본: tests/integration/test_backup.py::test_migration_hook_creates_valid_pre_migration_backup
 // (backup.py 의 MigrationBackupHook :205~232, database.py 의 훅 호출 계약).
-TEST_CASE("마이그레이션 훅은 사전 백업을 만들고 러너 계약을 만족한다", "[core][storage][backup]")
+TEST_CASE("마이그레이션 훅은 사전 백업을 만들고 러너 계약을 만족한다", "[core][storage][backup][WTL-CAP-PD-028]")
 {
 	C_TEMP_TREE          Tree("hook_ok");
 	C_PROBE_FILE_SYSTEM  FileSystem;
@@ -306,7 +306,7 @@ TEST_CASE("자동 백업은 벽시계 주기가 지났을 때만 만든다", "[c
 // 대응 원본: backup.py 의 AutomaticBackupManager._latest_backup_time (:272~278 - 기억한 시각이
 // 없으면 디렉터리에 남은 가장 최근 백업의 수정 시각을 본다).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("자동 백업은 기억한 시각이 없으면 남아 있는 백업의 수정 시각을 본다", "[core][storage][backup]")
+TEST_CASE("자동 백업은 기억한 시각이 없으면 남아 있는 백업의 수정 시각을 본다", "[core][storage][backup][WTL-CAP-PD-036]")
 {
 	C_TEMP_TREE          Tree("auto_latest");
 	C_PROBE_FILE_SYSTEM  FileSystem;

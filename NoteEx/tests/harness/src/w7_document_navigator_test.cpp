@@ -488,7 +488,7 @@ TEST_CASE("PLAN-W7-0025 보관과 이름 변경과 제목 필터와 메타데이
 	REQUIRE(contains(Navigator.VisibleDocumentIds(), sId));
 }
 
-TEST_CASE("문서 항목은 제목과 생성 수정 시각과 카드 글자 수의 네 줄이고 표시 설정을 따른다", "[w7-document-navigator]")
+TEST_CASE("문서 항목은 제목과 생성 수정 시각과 카드 글자 수의 네 줄이고 표시 설정을 따른다", "[w7-document-navigator][WTL-CAP-FI-042]")
 {
 	C_FIXTURE Fixture;
 	Fixture.m_nStep = 0;
@@ -556,7 +556,7 @@ TEST_CASE("문서 명령은 원본 순서로 통지하고 선택을 지키며 �
 	REQUIRE(Navigator.CurrentDocumentId() == sDelta);
 }
 
-TEST_CASE("문서 작업 실패는 원본 등급과 문안으로 보고하고 저장소와 통지를 남기지 않는다", "[w7-document-navigator]")
+TEST_CASE("문서 작업 실패는 원본 등급과 문안으로 보고하고 저장소와 통지를 남기지 않는다", "[w7-document-navigator][WTL-CAP-FI-046]")
 {
 	C_FIXTURE Fixture;
 	C_DOCUMENT_NAVIGATOR& Navigator = Fixture.OpenNavigator();
@@ -616,7 +616,7 @@ TEST_CASE("문서 작업 실패는 원본 등급과 문안으로 보고하고 �
 	REQUIRE_FALSE(Fixture.Load(sId).nArchivedAtUs.has_value());
 }
 
-TEST_CASE("문서 보기마다 원본의 단추만 보이고 펼친 보기 취소는 반영하지 않는다", "[w7-document-navigator]")
+TEST_CASE("문서 보기마다 원본의 단추만 보이고 펼친 보기 취소는 반영하지 않는다", "[w7-document-navigator][WTL-CAP-FI-041][WTL-CAP-FI-052]")
 {
 	C_FIXTURE Fixture;
 	C_DOCUMENT_NAVIGATOR& Navigator = Fixture.OpenNavigator();
@@ -1064,7 +1064,7 @@ TEST_CASE("문서 목록은 네 줄 행을 그리고 선택과 교대 행을 칠
 	::ReleaseDC(nullptr, hScreen);
 }
 
-TEST_CASE("문서 완전 삭제는 순서대로 묻고 어느 단계를 거절해도 저장소를 바꾸지 않는다", "[w7-document-navigator]")
+TEST_CASE("문서 완전 삭제는 순서대로 묻고 어느 단계를 거절해도 저장소를 바꾸지 않는다", "[w7-document-navigator][WTL-CAP-FI-051]")
 {
 	C_FIXTURE Fixture;
 	const std::string sId = Fixture.Seed("trash me");

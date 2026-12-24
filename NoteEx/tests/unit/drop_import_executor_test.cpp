@@ -216,7 +216,7 @@ TEST_CASE("IMPORT-DROP connection errors join the creation section without file 
 
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_rejects_nonlocal_directory_and_missing_urls_before_gate (디렉터리·없는 파일 부분).
 // 나머지 문구는 src/pynote/ui/document_page.py 에서 옮겼다.
-TEST_CASE("IMPORT-DROP structural limit and read failures use the original wording", "[application][import][drop]")
+TEST_CASE("IMPORT-DROP structural limit and read failures use the original wording", "[application][import][drop][WTL-CAP-TI-026]")
 {
 	C_FIXTURE Fixture("drop_words");
 	const std::string sDirectory = Fixture.Child("folder");

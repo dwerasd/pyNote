@@ -110,7 +110,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_document_navigator.py::test_trashed_document_is_hidden_and_can_be_restored
-TEST_CASE("document default title takes the first free name including gaps", "[store][storage]")
+TEST_CASE("document default title takes the first free name including gaps", "[store][storage][WTL-CAP-FI-045]")
 {
 	{
 		C_FIXTURE Fixture("d9501a");

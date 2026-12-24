@@ -329,7 +329,7 @@ TEST_CASE("리비전은 행 매퍼를 거쳐 값 그대로 돌아오고 이력�
 
 // 대응 원본: tests/integration/test_repositories.py::test_partial_unique_indexes_enforce_active_card_and_draft_rules
 // (repositories.py 의 초안 네 연산과 _draft_from_row :881~893).
-TEST_CASE("초안은 행 매퍼를 거쳐 값 그대로 돌아온다", "[core][storage][repositories]")
+TEST_CASE("초안은 행 매퍼를 거쳐 값 그대로 돌아온다", "[core][storage][repositories][WTL-CAP-PD-022]")
 {
 	C_REPO_FIXTURE Fixture("repo_draft");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);
@@ -389,7 +389,7 @@ TEST_CASE("초안은 행 매퍼를 거쳐 값 그대로 돌아온다", "[core][s
 // 대응 원본: repositories.py 의 create_event(:595~629), list_events(:638~648) 와
 // _event_from_row(:895~907). 이벤트 순서는 자동 증가 event_seq 다.
 // 파이썬 시험 트리에 이 계약만 보는 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("이벤트는 발급된 순번을 달고 돌아오고 이력은 오름차순이다", "[core][storage][repositories]")
+TEST_CASE("이벤트는 발급된 순번을 달고 돌아오고 이력은 오름차순이다", "[core][storage][repositories][WTL-CAP-PD-015]")
 {
 	C_REPO_FIXTURE Fixture("repo_event");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);
@@ -581,7 +581,7 @@ TEST_CASE("탭 JSON 은 공백 없이 그대로 저장되고 창은 시각 다�
 
 // 대응 원본: repositories.py 의 save_workspace_window 세 검증(:93~98).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("창 상태 저장은 세 계약 위반을 사유와 함께 거절한다", "[core][storage][repositories]")
+TEST_CASE("창 상태 저장은 세 계약 위반을 사유와 함께 거절한다", "[core][storage][repositories][WTL-CAP-PD-026]")
 {
 	C_REPO_FIXTURE Fixture("repo_workspace_reject");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);
@@ -690,7 +690,7 @@ TEST_CASE("text_hash 는 UTF-8 SHA-256 소문자 16진수다", "[core][storage][
 
 // 대응 원본: repositories.py 의 search_documents(:190~216) 와 search_cards(:218~255).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("검색은 앞뒤 공백을 걷어내고 LIKE 특수문자를 이스케이프한다", "[core][storage][repositories]")
+TEST_CASE("검색은 앞뒤 공백을 걷어내고 LIKE 특수문자를 이스케이프한다", "[core][storage][repositories][WTL-CAP-NC-037]")
 {
 	C_REPO_FIXTURE Fixture("repo_search");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);

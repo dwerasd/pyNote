@@ -1346,7 +1346,7 @@ TEST_CASE("W5 preedit over a selection erases it as its own step", "[W5-surface]
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_first_input_state_rows[whitespace]
 // 와 측정 M9.3(공백뿐이면 카드가 없고 다음 글자가 전체를 만든다).
-TEST_CASE("W5 whitespace then letter creates one card with the whole text", "[W5-surface][WTL-CAP-FI-080]")
+TEST_CASE("W5 whitespace then letter creates one card with the whole text", "[W5-surface][WTL-CAP-FI-080][WTL-CAP-FI-081][WTL-CAP-NC-002]")
 {
 	{
 		C_SURFACE_PAGE Fixture;
@@ -1467,7 +1467,7 @@ TEST_CASE("W5 modified typed characters are not typing", "[W5-surface][WTL-CAP-T
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_source_flag_is_scoped_after_failed_insertion
 //            tests/ui/test_single_editor_surface.py::test_first_event_source_does_not_become_mixed
-TEST_CASE("W5 creation source does not leak from a failed or prior insertion", "[W5-surface][WTL-CAP-NC-005]")
+TEST_CASE("W5 creation source does not leak from a failed or prior insertion", "[W5-surface][WTL-CAP-NC-005][WTL-CAP-NC-004]")
 {
 	for (const bool bPasteFirst : { true, false })
 	{

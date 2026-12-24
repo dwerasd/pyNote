@@ -401,7 +401,7 @@ TEST_CASE("PLAN-W6-0011 dragging the connected dirty card carries the editor tex
 
 // 대응 원본: tests/ui/test_card_drag.py::test_dirty_target_shows_three_choices_with_real_modal
 TEST_CASE("PLAN-W6-0012 the dirty drag delete box shows the three original choices",
-	"[W6-delete-drop][PLAN-W6-0012]")
+	"[W6-delete-drop][PLAN-W6-0012][WTL-CAP-FI-072]")
 {
 	C_WINDOW W({ L"A", L"B" });
 	open_dirty(W, W.Cards[0], L" dirty");
@@ -546,7 +546,7 @@ TEST_CASE("PLAN-W6-0018 a card advanced elsewhere refuses the drag delete",
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_drop_creates_one_card_per_file_in_url_order
 // 원본의 이력 새로 고침 단언은 이력 화면 결선 전이라 옮기지 않았다.
 TEST_CASE("PLAN-W7-0026 a drop creates one card per file in the dropped order",
-	"[W6-delete-drop][PLAN-W7-0026]")
+	"[W6-delete-drop][PLAN-W7-0026][WTL-CAP-FI-076]")
 {
 	C_WINDOW W;
 	const std::vector<std::filesystem::path> Paths{ file(W, L"third.md", L"URL 첫째"),

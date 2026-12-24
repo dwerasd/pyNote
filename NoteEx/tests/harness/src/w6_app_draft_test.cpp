@@ -383,7 +383,7 @@ namespace
 	}
 }
 
-TEST_CASE("PLAN-W6-0077 window deactivation protects the dirty draft without a revision", "[W6-app][PLAN-W6-0077]")
+TEST_CASE("PLAN-W6-0077 window deactivation protects the dirty draft without a revision", "[W6-app][PLAN-W6-0077][WTL-CAP-FI-037]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = seed_windows(Fixture, 1);

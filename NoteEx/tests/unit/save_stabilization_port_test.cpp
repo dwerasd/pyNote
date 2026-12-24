@@ -98,7 +98,7 @@ TEST_CASE("PLAN-W6-0001 save updates the card only after the atomic commit", "[w
 }
 
 // 대응 원본: tests/integration/test_save_coordinator.py::test_save_failure_preserves_committed_card_and_recovery_draft
-TEST_CASE("PLAN-W6-0002 a failed save keeps the committed card and the recovery draft", "[w6][application][PLAN-W6-0002]")
+TEST_CASE("PLAN-W6-0002 a failed save keeps the committed card and the recovery draft", "[w6][application][PLAN-W6-0002][WTL-CAP-PD-017][WTL-CAP-NC-021]")
 {
 	dt::Store store;
 	const auto card = SaveCard(store);
@@ -126,7 +126,7 @@ TEST_CASE("PLAN-W6-0002 a failed save keeps the committed card and the recovery 
 }
 
 // 대응 원본: tests/integration/test_save_coordinator.py::test_same_body_creates_no_revision_or_event_and_removes_draft
-TEST_CASE("PLAN-W6-0003 an unchanged body creates no revision and removes the draft", "[w6][application][PLAN-W6-0003]")
+TEST_CASE("PLAN-W6-0003 an unchanged body creates no revision and removes the draft", "[w6][application][PLAN-W6-0003][WTL-CAP-TI-009][WTL-CAP-PD-018]")
 {
 	dt::Store store;
 	const auto card = SaveCard(store);

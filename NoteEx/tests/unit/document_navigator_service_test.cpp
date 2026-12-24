@@ -143,7 +143,7 @@ TEST_CASE("문서 이름 변경은 파이썬 공백을 걷고 빈 제목과 없�
 }
 
 // 대응 원본: 없음. 원본의 상태 전이를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("보관과 휴지통 이동은 한 시각을 두 필드에 쓰고 복구와 보관 해제는 제 필드만 비운다", "[store][document-navigator]")
+TEST_CASE("보관과 휴지통 이동은 한 시각을 두 필드에 쓰고 복구와 보관 해제는 제 필드만 비운다", "[store][document-navigator][WTL-CAP-FI-049][WTL-CAP-FI-050]")
 {
 	C_FIXTURE Fixture("navi_state");
 	Fixture.Seed("d1", "doc", 10, 20);
@@ -210,7 +210,7 @@ TEST_CASE("문서 요약은 보기별로 거르고 갱신 생성 ID 순으로 �
 }
 
 // 대응 원본: 없음. 원본의 제목 거르기를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
-TEST_CASE("문서 제목 검색은 앞뒤 공백을 걷은 casefold 부분 일치이고 카드 본문은 보지 않는다", "[store][document-navigator]")
+TEST_CASE("문서 제목 검색은 앞뒤 공백을 걷은 casefold 부분 일치이고 카드 본문은 보지 않는다", "[store][document-navigator][WTL-CAP-FI-040]")
 {
 	C_FIXTURE Fixture("navi_query");
 	Fixture.Seed("street", u8s(u8"Stra\u00dfe 안내"), 1, 10);

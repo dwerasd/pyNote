@@ -281,7 +281,7 @@ TEST_CASE("PLAN-W6-0083 opening a search result protects every live window befor
 // 대응 원본: tests/ui/test_multiwindow.py::test_create_window_continues_when_quiet_protection_raises
 // 원본은 보호가 예외를 던진다. 여기는 초안 쓰기를 실패시켜 보호가 거짓을 돌려주게 한다 - 보호 중
 // 예외를 낼 대역 자리가 없어 protect_windows_quietly 의 catch 갈래는 들어가지 않는다.
-TEST_CASE("PLAN-W6-0084 a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084]")
+TEST_CASE("PLAN-W6-0084 a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084][WTL-CAP-PL-010]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -347,14 +347,14 @@ TEST_CASE("a refused leave gate keeps the current document in the window", "[W6-
 // 것은 앱 객체의 사전 점검(저장·질문·거부)과 발행이 일으키는 창 갱신이다.
 // 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_honors_dirty_preflight_and_broadcasts[archive]
 // 점검 거부 뒤 보관 표시를 쓰지 않는 것은 시험의 remove_document 다.
-TEST_CASE("PLAN-W6-0087 archiving a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0087]")
+TEST_CASE("PLAN-W6-0087 archiving a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0087][WTL-CAP-FI-047][WTL-CAP-PL-011]")
 {
 	check_dirty_preflight(E_REMOVAL::Archive);
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_other_window_document_change_honors_dirty_preflight_and_broadcasts[trash]
 // 점검 거부 뒤 휴지통 표시를 쓰지 않는 것은 시험의 remove_document 다.
-TEST_CASE("PLAN-W6-0088 trashing a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0088]")
+TEST_CASE("PLAN-W6-0088 trashing a document open elsewhere honors its dirty preflight (app half)", "[W6-app][PLAN-W6-0088][WTL-CAP-FI-048]")
 {
 	check_dirty_preflight(E_REMOVAL::Trash);
 }
@@ -466,7 +466,7 @@ TEST_CASE("PLAN-W6-0095 purging a document open elsewhere saves the owner before
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_new_document_action_opens_created_document_in_new_window
-TEST_CASE("PLAN-W7-0050 the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050]")
+TEST_CASE("PLAN-W7-0050 the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050][WTL-CAP-FI-017]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 1);

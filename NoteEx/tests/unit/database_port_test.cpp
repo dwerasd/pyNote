@@ -156,7 +156,7 @@ namespace
 }
 
 // 대응 원본: tests/integration/test_database.py::test_new_v0_database_migrates_to_latest
-TEST_CASE("PLAN-W1-0006 new v0 database migrates to latest", "[store][storage][PLAN-W1-0006]")
+TEST_CASE("PLAN-W1-0006 new v0 database migrates to latest", "[store][storage][PLAN-W1-0006][WTL-CAP-PD-001]")
 {
 	C_NEW_DATABASE Database("p0006");
 
@@ -178,7 +178,7 @@ TEST_CASE("PLAN-W1-0006 new v0 database migrates to latest", "[store][storage][P
 }
 
 // 대응 원본: tests/integration/test_database.py::test_source_checks_and_domain_enums_match_data_model
-TEST_CASE("PLAN-W1-0007 source checks and domain enums match data model", "[store][storage][PLAN-W1-0007]")
+TEST_CASE("PLAN-W1-0007 source checks and domain enums match data model", "[store][storage][PLAN-W1-0007][WTL-CAP-PD-008]")
 {
 	C_NEW_DATABASE Database("p0007");
 

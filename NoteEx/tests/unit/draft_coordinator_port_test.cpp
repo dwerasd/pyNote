@@ -139,7 +139,7 @@ namespace
 }
 
 // 대응 원본: tests/unit/test_draft_coordinator.py::test_build_recovery_plans_preserves_order_and_opened_nonfirst_candidate
-TEST_CASE("PLAN-W6-0144 recovery plans keep candidate order and prefer the opened card", "[w6][application][PLAN-W6-0144]")
+TEST_CASE("PLAN-W6-0144 recovery plans keep candidate order and prefer the opened card", "[w6][application][PLAN-W6-0144][WTL-CAP-NC-019]")
 {
 	const std::vector<app::S_DRAFT_RECOVERY_CANDIDATE> candidates{
 		Candidate("document-b", "card-b1", "draft-b1"), Candidate("document-a", "card-a1", "draft-a1"),
@@ -258,7 +258,7 @@ TEST_CASE("PLAN-W6-0149 idle protection waits for the IME composition to end", "
 }
 
 // 대응 원본: tests/unit/test_draft_coordinator.py::test_continuous_updates_force_draft_protection_at_max_age
-TEST_CASE("PLAN-W6-0150 continuous input is protected at the maximum age", "[w6][application][PLAN-W6-0150]")
+TEST_CASE("PLAN-W6-0150 continuous input is protected at the maximum age", "[w6][application][PLAN-W6-0150][WTL-CAP-FI-086][WTL-CAP-PL-020][WTL-CAP-NC-017]")
 {
 	dt::Store store;
 	const auto card = Card(store);
@@ -601,7 +601,7 @@ TEST_CASE("PLAN-W6-0158 restart recovery supports recover discard and later", "[
 }
 
 // 대응 원본: tests/unit/test_draft_coordinator.py::test_corrupted_draft_is_logged_and_blocked_from_listing_and_recovery
-TEST_CASE("PLAN-W6-0159 a corrupted draft is logged and blocked from listing and recovery", "[w6][application][PLAN-W6-0159]")
+TEST_CASE("PLAN-W6-0159 a corrupted draft is logged and blocked from listing and recovery", "[w6][application][PLAN-W6-0159][WTL-CAP-NC-018]")
 {
 	dt::Store store;
 	const auto card = Card(store);
@@ -641,7 +641,7 @@ TEST_CASE("PLAN-W6-0159 a corrupted draft is logged and blocked from listing and
 
 // 대응 원본: tests/unit/test_draft_coordinator.py::test_reentrant_write_coalesces_to_latest_snapshot
 // 뒤의 두 절은 원본 finally(쓰기 중 표시 해제)와 신호 수신자의 세션 해제를 견디는 가장자리다.
-TEST_CASE("PLAN-W6-0160 a reentrant write coalesces to the latest snapshot", "[w6][application][PLAN-W6-0160]")
+TEST_CASE("PLAN-W6-0160 a reentrant write coalesces to the latest snapshot", "[w6][application][PLAN-W6-0160][WTL-CAP-PD-023]")
 {
 	dt::Store store;
 	const auto card = Card(store);
@@ -832,7 +832,7 @@ TEST_CASE("PLAN-W6-0162 draft write latency samples are logged", "[w6][applicati
 
 // 대응 원본: src/pynote/application/draft_coordinator.py 의 update_session·protect_now(CAP-TI-010).
 // 파이썬 시험 트리에 대응 케이스가 따로 없어 pytest node ID 는 존재하지 않는다.
-TEST_CASE("WTL-CAP-TI-010", "[WTL-CAP-TI-010][w6][application]")
+TEST_CASE("WTL-CAP-TI-010", "[WTL-CAP-TI-010][w6][application][WTL-CAP-NC-016]")
 {
 	dt::Store store;
 	const auto card = Card(store);

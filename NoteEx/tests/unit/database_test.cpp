@@ -49,7 +49,7 @@ namespace
 // 대응 원본: tests/integration/test_database.py::test_new_v0_database_migrates_to_latest
 // (원본은 마이그레이션까지 한 시험에서 보고, 그중 연결에 PRAGMA foreign_keys 와
 // journal_mode 를 되물어 확인하는 두 줄이 이 시험의 계약이다 - test_database.py:121~122.)
-TEST_CASE("파일 데이터베이스를 열면 WAL 과 외래키가 실제로 켜져 있다", "[core][storage]")
+TEST_CASE("파일 데이터베이스를 열면 WAL 과 외래키가 실제로 켜져 있다", "[core][storage][WTL-CAP-PD-004][WTL-CAP-PD-005]")
 {
 	const C_TEMP_DB temp("open");
 	pynote::core::storage::C_DATABASE db;
@@ -154,7 +154,7 @@ TEST_CASE("커밋하지 않고 범위를 벗어나면 전부 롤백된다", "[co
 
 // 대응 원본: src/pynote/infrastructure/database.py 의 transaction() 중첩 거부 (:57~58).
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("중첩 트랜잭션은 시작되지 않는다", "[core][storage]")
+TEST_CASE("중첩 트랜잭션은 시작되지 않는다", "[core][storage][WTL-CAP-PD-002]")
 {
 	const C_TEMP_DB temp("tx_nested");
 	pynote::core::storage::C_DATABASE db;

@@ -162,7 +162,7 @@ TEST_CASE("the file menu holds open save save-as and unbind in the original orde
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_edited_save_rewrites_the_file_in_its_original_encoding_and_newline
-TEST_CASE("an opened file is bound to one card and saving rewrites it in its own format", "[W7-file-binding]")
+TEST_CASE("an opened file is bound to one card and saving rewrites it in its own format", "[W7-file-binding][WTL-CAP-FB-002][WTL-CAP-FB-004]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -205,7 +205,7 @@ TEST_CASE("an opened file is bound to one card and saving rewrites it in its own
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_file_write_failure_keeps_the_revision_and_retries_on_the_next_save
-TEST_CASE("a failed file write leaves the user file intact and the next save retries it", "[W7-file-binding]")
+TEST_CASE("a failed file write leaves the user file intact and the next save retries it", "[W7-file-binding][WTL-CAP-FB-006]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -239,7 +239,7 @@ TEST_CASE("a failed file write leaves the user file intact and the next save ret
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_external_change_cancel_keeps_the_file_and_asks_again
 // 덮어쓰기·다시 읽기·이탈 시 묻지 않기(원본의 같은 파일 세 시험)도 여기서 본다.
-TEST_CASE("an externally changed file is only overwritten after the user says so", "[W7-file-binding]")
+TEST_CASE("an externally changed file is only overwritten after the user says so", "[W7-file-binding][WTL-CAP-FB-008]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -339,7 +339,7 @@ TEST_CASE("reopening a card offers to reload a changed file and reports a missin
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_save_as_writes_the_new_path_and_leaves_the_previous_file
 // 다른 카드의 경로 거절과 확정 실패의 결속 복원(원본의 같은 파일 두 시험)도 여기서 본다.
-TEST_CASE("save as moves the binding to the new path and never writes the previous file", "[W7-file-binding]")
+TEST_CASE("save as moves the binding to the new path and never writes the previous file", "[W7-file-binding][WTL-CAP-FB-009]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -392,7 +392,7 @@ TEST_CASE("save as moves the binding to the new path and never writes the previo
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_unbound_card_save_does_not_touch_the_file
-TEST_CASE("after unbinding, saving leaves the file alone and a second unbind says so", "[W7-file-binding]")
+TEST_CASE("after unbinding, saving leaves the file alone and a second unbind says so", "[W7-file-binding][WTL-CAP-FB-014]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -419,7 +419,7 @@ TEST_CASE("after unbinding, saving leaves the file alone and a second unbind say
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_reopening_from_another_document_routes_back_to_the_owner
-TEST_CASE("opening an already bound path shows its card in the owning window", "[W7-file-binding]")
+TEST_CASE("opening an already bound path shows its card in the owning window", "[W7-file-binding][WTL-CAP-FB-011]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -463,7 +463,7 @@ TEST_CASE("opening an already bound path shows its card in the owning window", "
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_empty_file_waits_for_the_first_card_and_writes_on_the_first_save
-TEST_CASE("an empty file waits for the first card and is written only by a save", "[W7-file-binding]")
+TEST_CASE("an empty file waits for the first card and is written only by a save", "[W7-file-binding][WTL-CAP-FB-012]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -518,7 +518,7 @@ TEST_CASE("a pending binding is dropped on leaving and the blank file stays unto
 }
 
 // 대응 원본: tests/ui/test_file_open_save.py::test_rejected_file_can_be_imported_as_a_copy_without_binding
-TEST_CASE("a file that cannot be bound is only ever imported as a copy", "[W7-file-binding]")
+TEST_CASE("a file that cannot be bound is only ever imported as a copy", "[W7-file-binding][WTL-CAP-FB-017]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();

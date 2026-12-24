@@ -1070,7 +1070,7 @@ TEST_CASE("PLAN-W4-0048 card tooltip preserves removed metadata and the reconstr
 }
 
 TEST_CASE("PLAN-W4-0049 time display settings apply to the card row and the tooltip together",
-	"[W4-meta][WTL-CAP-FI-059]")
+	"[W4-meta][WTL-CAP-FI-059][WTL-CAP-FI-108]")
 {
 	// tests/ui/test_card_stream.py 의 시간 표시 사례, canon §3-5/부록 A-8.
 	domain::S_CARD Card = make_card(1, "time card");

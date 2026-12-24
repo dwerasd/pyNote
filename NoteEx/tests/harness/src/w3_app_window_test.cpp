@@ -111,7 +111,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_app_smoke.py::test_app_context_entrypoint_creates_pre_migration_backup
-TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024]")
+TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024][WTL-CAP-FI-008]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Backups = Fixture.Root() / L"migration-backups";

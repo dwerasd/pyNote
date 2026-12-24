@@ -217,7 +217,7 @@ TEST_CASE("백업 훅이 실패하면 마이그레이션을 하나도 적용하�
 
 // 대응 원본: src/pynote/infrastructure/database.py 의 transaction() 과 _migrate 적용 루프
 // (:54~66, :114~124). 파이썬 시험 트리에 대응 케이스가 없어 node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("중도 실패하면 앞선 마이그레이션까지 전부 롤백한다", "[core][storage][migration]")
+TEST_CASE("중도 실패하면 앞선 마이그레이션까지 전부 롤백한다", "[core][storage][migration][WTL-CAP-PD-027]")
 {
 	const C_TEMP_DB temp("migrate_rollback");
 	pynote::core::storage::C_DATABASE db;

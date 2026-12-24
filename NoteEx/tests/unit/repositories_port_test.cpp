@@ -175,7 +175,7 @@ TEST_CASE("PLAN-W1-0015 split input preserves original text once", "[store][stor
 }
 
 // 대응 원본: tests/integration/test_repositories.py::test_partial_unique_indexes_enforce_active_card_and_draft_rules
-TEST_CASE("PLAN-W1-0016 partial unique indexes enforce active card and draft rules", "[store][storage][PLAN-W1-0016]")
+TEST_CASE("PLAN-W1-0016 partial unique indexes enforce active card and draft rules", "[store][storage][PLAN-W1-0016][WTL-CAP-PD-009][WTL-CAP-PD-010]")
 {
 	C_FIXTURE Fixture("p0016");
 	create_document(Fixture);
@@ -298,7 +298,7 @@ TEST_CASE("PLAN-W1-0018 database rejects cross card current and parent revisions
 }
 
 // 대응 원본: tests/integration/test_repositories.py::test_capture_counter_requires_transaction_and_cannot_go_back_or_delete
-TEST_CASE("PLAN-W1-0019 capture counter requires transaction and cannot go back or delete", "[store][storage][PLAN-W1-0019]")
+TEST_CASE("PLAN-W1-0019 capture counter requires transaction and cannot go back or delete", "[store][storage][PLAN-W1-0019][WTL-CAP-PD-013]")
 {
 	C_FIXTURE Fixture("p0019");
 	// 원본은 발급 함수를 직접 부른다. 이식본은 그 함수가 private 이라 공개 seam 으로 관측한다.

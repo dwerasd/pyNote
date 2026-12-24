@@ -367,7 +367,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_immediate_paste_and_composer_draft.py::test_failed_creation_new_draft_restores_without_recovery_dialog
-TEST_CASE("PLAN-W6-0041 a failed creation comes back as the new draft without a recovery question", "[W6-app][PLAN-W6-0041]")
+TEST_CASE("PLAN-W6-0041 a failed creation comes back as the new draft without a recovery question", "[W6-app][PLAN-W6-0041][WTL-CAP-NC-003]")
 {
 	C_SURFACE S;
 	S.App.Execute(DENY_CARD);
@@ -661,7 +661,7 @@ TEST_CASE("PLAN-W6-0124 cleanup reads the committed body instead of the widget",
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_empty_cleanup_rejects_concurrent_nonempty_commit_before_delete
-TEST_CASE("PLAN-W6-0125 cleanup is refused when a nonempty commit lands before the delete", "[W6-app][PLAN-W6-0125]")
+TEST_CASE("PLAN-W6-0125 cleanup is refused when a nonempty commit lands before the delete", "[W6-app][PLAN-W6-0125][WTL-CAP-FI-100][WTL-CAP-NC-034]")
 {
 	C_SURFACE S({ u8"전환 대상"_s });
 	const std::string sEmpty = S.EmptyCard();

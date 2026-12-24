@@ -293,7 +293,7 @@ TEST_CASE("PLAN-W3-0025 actual document page creates opens saves and navigates",
 }
 
 TEST_CASE("PLAN-W3-0026 runtime menu accelerators and modeless search are wired",
-	"[W3-shell-spine][PLAN-W3-0026][WTL-CAP-FI-016]")
+	"[W3-shell-spine][PLAN-W3-0026][WTL-CAP-FI-016][WTL-CAP-FI-019]")
 {
 	HMENU hMenu = shell::CreateRuntimeMenu();
 	REQUIRE(hMenu != nullptr);

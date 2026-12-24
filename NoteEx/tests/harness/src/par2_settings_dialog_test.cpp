@@ -441,7 +441,7 @@ namespace
 }
 
 TEST_CASE("PLAN-W3-0008 settings dialog saves and cancels the option (dialog half)",
-	"[par2-settings][PLAN-W3-0008]")
+	"[par2-settings][PLAN-W3-0008][WTL-CAP-FI-114]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	{
@@ -526,7 +526,7 @@ TEST_CASE("PLAN-W3-0012 both multi selection entry points are actually reachable
 }
 
 TEST_CASE("PLAN-W3-0029 settings dialog persists every P0 value (dialog half)",
-	"[par2-settings][PLAN-W3-0029][WTL-CAP-PD-038]")
+	"[par2-settings][PLAN-W3-0029][WTL-CAP-PD-038][WTL-CAP-FI-031][WTL-CAP-FI-112]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	const std::string sSplit = Fixture.Policy().sSplitPolicy;
@@ -699,7 +699,7 @@ TEST_CASE("PAR2-SETTINGS fields show the original order wording and defaults", "
 }
 
 TEST_CASE("PAR2-SETTINGS out of range input is refused as the original spin boxes refuse it",
-	"[par2-settings]")
+	"[par2-settings][WTL-CAP-FI-110][WTL-CAP-FI-113][WTL-CAP-FI-117]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
@@ -750,7 +750,7 @@ TEST_CASE("PAR2-SETTINGS out of range input is refused as the original spin boxe
 	CHECK(nFontSize == 9);
 }
 
-TEST_CASE("PAR2-SETTINGS steps clamp and stored values outside the range are bounded", "[par2-settings]")
+TEST_CASE("PAR2-SETTINGS steps clamp and stored values outside the range are bounded", "[par2-settings][WTL-CAP-FI-111]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	Fixture.Settings().SetInt("editor/font_size", 200);
@@ -788,7 +788,7 @@ TEST_CASE("PAR2-SETTINGS steps clamp and stored values outside the range are bou
 }
 
 TEST_CASE("PAR2-SETTINGS editable combos and backup location follow the original text rules",
-	"[par2-settings]")
+	"[par2-settings][WTL-CAP-FI-107][WTL-CAP-FI-115]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	REQUIRE(Fixture.Settings().SetString("editor/font_family", L"Not Installed Sans"));
@@ -1209,7 +1209,7 @@ TEST_CASE("PAR2-SETTINGS dialog stays inside the work area of a partly hidden ow
 	}
 }
 
-TEST_CASE("PAR2-SETTINGS installed fonts and the default family come from the system", "[par2-settings]")
+TEST_CASE("PAR2-SETTINGS installed fonts and the default family come from the system", "[par2-settings][WTL-CAP-FI-109]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	auto Ports = Fixture.Ports();

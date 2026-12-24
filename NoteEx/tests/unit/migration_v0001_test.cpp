@@ -116,7 +116,7 @@ namespace
 //            tests/integration/test_database.py::test_required_partial_unique_indexes_exist
 //            tests/integration/test_database.py::test_all_foreign_keys_use_delete_restrict
 // (원본 시험은 v9 스키마를 보므로 기대 집합이 다르다. 여기서는 v0001 이 만드는 것만 본다.)
-TEST_CASE("v0001 은 원본 STATEMENTS 가 만드는 스키마 객체를 그대로 만든다", "[core][storage][migration]")
+TEST_CASE("v0001 은 원본 STATEMENTS 가 만드는 스키마 객체를 그대로 만든다", "[core][storage][migration][WTL-CAP-PD-007]")
 {
 	const C_TEMP_DB temp("v0001_schema");
 	pynote::core::storage::C_DATABASE db;

@@ -328,7 +328,7 @@ TEST_CASE("PLAN-W5-0008 save and cancel buttons carry the Korean tooltips", "[W5
 }
 
 // 대응 원본 없음. 저장 단추·상태 문안의 주 경로(원본 save_current·_sync_session·show_notice)다.
-TEST_CASE("W5 app save button commits like the save command and the status follows", "[W5-footer]")
+TEST_CASE("W5 app save button commits like the save command and the status follows", "[W5-footer][WTL-CAP-FI-084][WTL-CAP-FI-085]")
 {
 	C_FOOTER_WINDOW W({ "A" });
 	REQUIRE(W.Window().OpenCard(W.Cards[0]));

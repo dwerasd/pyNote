@@ -406,7 +406,7 @@ TEST_CASE("PLAN-W5-0022 deactivation during composition asks nothing and protect
 }
 
 // 대응 원본: tests/ui/test_card_editor.py::test_editor_keeps_committed_card_unchanged_until_ctrl_s
-TEST_CASE("PLAN-W6-0019 the committed card stays unchanged until the save command", "[W6-app][PLAN-W6-0019]")
+TEST_CASE("PLAN-W6-0019 the committed card stays unchanged until the save command", "[W6-app][PLAN-W6-0019][WTL-CAP-FI-083]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_SEED Seed = seed(Fixture, { u8"기존 본문"_s });
@@ -505,7 +505,7 @@ TEST_CASE("PLAN-W6-0020 the default close saves without asking", "[W6-app][PLAN-
 
 // 대응 원본: tests/ui/test_card_editor.py::test_choice_provider_preserves_save_discard_and_keep_editing
 // 네이티브는 자동 저장이 실패한 때에만 묻는다. 저장 선택은 질문 자리에서 장애를 걷어 낸다.
-TEST_CASE("PLAN-W6-0021 the leave choices save discard and keep editing", "[W6-app][PLAN-W6-0021]")
+TEST_CASE("PLAN-W6-0021 the leave choices save discard and keep editing", "[W6-app][PLAN-W6-0021][WTL-CAP-FI-087]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_SEED Seed = seed(Fixture, { u8"기존 본문"_s });
@@ -602,7 +602,7 @@ TEST_CASE("PLAN-W6-0023 leaving is refused without a question while composing", 
 
 // 대응 원본: tests/ui/test_card_editor.py::test_leave_rejects_without_save_or_dialog_when_protection_write_fails
 TEST_CASE("PLAN-W6-0024 leaving is refused without save or question when the draft write fails",
-	"[W6-app][PLAN-W6-0024]")
+	"[W6-app][PLAN-W6-0024][WTL-CAP-NC-015]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_SEED Seed = seed(Fixture, { u8"기존 본문"_s });

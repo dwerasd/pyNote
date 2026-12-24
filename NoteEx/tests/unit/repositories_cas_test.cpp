@@ -237,7 +237,7 @@ TEST_CASE("최초 리비전 연결은 NULL 일 때만 성립한다", "[core][sto
 // 대응 원본: tests/integration/test_storage_concurrency.py::test_save_rereads_base_after_begin_and_preserves_competing_commit
 // (그 시험의 _commit_competing_edit 가 advance_card_revision 성공 경로를 탄다. repositories.py:417~441).
 // 충돌 경로는 파이썬 시험 트리에 저장소 단위 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("리비전 전진은 예상 리비전이 맞을 때만 성립한다", "[core][storage][repositories][cas]")
+TEST_CASE("리비전 전진은 예상 리비전이 맞을 때만 성립한다", "[core][storage][repositories][cas][WTL-CAP-PD-019]")
 {
 	C_REPO_FIXTURE Fixture("cas_advance");
 	const domain::S_CARD Card = seed_one_card(Fixture, u8s(u8"첫 본문"));
@@ -467,7 +467,7 @@ TEST_CASE("create_cards 는 네 계약 위반을 트랜잭션 전에 거절한�
 
 // 대응 원본: tests/integration/test_repositories.py::test_new_cards_roll_back_every_row_and_counter_on_middle_failure
 // (repositories.py 의 create_cards 트랜잭션 :754~816).
-TEST_CASE("create_cards 는 중도 실패에서 모든 행과 counter 를 되돌린다", "[core][storage][repositories]")
+TEST_CASE("create_cards 는 중도 실패에서 모든 행과 counter 를 되돌린다", "[core][storage][repositories][WTL-CAP-PD-016]")
 {
 	C_REPO_FIXTURE Fixture("create_cards_atomic");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);
@@ -594,7 +594,7 @@ TEST_CASE("create_cards 는 원문을 한 번만 저장하고 해시를 함께 �
 // 계약 대장 §4-2·§4-3: "더 안전해 보이는" 순서로 재배열해도 시험은 초록인데 동작이 달라진다.
 // 이 시험은 그 재배열이 실제로 막히는지를 본다 - 순서가 관례가 아니라 강제임을 고정한다.
 // 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("create_cards 의 문장 순서는 스키마가 강제한다", "[core][storage][repositories]")
+TEST_CASE("create_cards 의 문장 순서는 스키마가 강제한다", "[core][storage][repositories][WTL-CAP-PD-006]")
 {
 	C_REPO_FIXTURE Fixture("create_cards_order_forced");
 	REQUIRE(Fixture.Repo().CreateDocument(make_document()) == storage::E_REPO_RESULT::Ok);

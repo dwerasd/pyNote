@@ -194,7 +194,7 @@ TEST_CASE("PLAN-W1-0009 purge handles legacy merge lineage and redacts shared ev
 }
 
 // 대응 원본: tests/integration/test_purge_service.py::test_card_purge_redacts_shared_operation_and_never_reuses_sequences
-TEST_CASE("PLAN-W1-0010 card purge redacts shared operation and never reuses sequences", "[store][storage][PLAN-W1-0010]")
+TEST_CASE("PLAN-W1-0010 card purge redacts shared operation and never reuses sequences", "[store][storage][PLAN-W1-0010][WTL-CAP-PD-039]")
 {
 	C_FIXTURE Fixture("p0010");
 	const domain::S_DOCUMENT Document = create_document(Fixture, "document", u8s(u8"purge 검증"));

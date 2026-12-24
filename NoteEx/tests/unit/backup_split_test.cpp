@@ -49,7 +49,7 @@ namespace
 
 // 대응 원본: 없음. 파이썬 원본에는 응용 계층의 증분 루프가 없어 이 계약 자체가 이식본에서
 // 새로 생긴 것이다(SPEC §2 가 허용한 유일한 개선). pytest node ID 는 존재하지 않는다.
-TEST_CASE("분할 백업 도중 다른 연결이 커밋하면 그 커밋까지 담은 스냅숏을 게시한다", "[core][storage][backup]")
+TEST_CASE("분할 백업 도중 다른 연결이 커밋하면 그 커밋까지 담은 스냅숏을 게시한다", "[core][storage][backup][WTL-CAP-PD-029]")
 {
 	C_TEMP_TREE               Tree("split_concurrent");
 	C_PROBE_FILE_SYSTEM       FileSystem;

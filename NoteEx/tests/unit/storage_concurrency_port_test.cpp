@@ -148,7 +148,7 @@ namespace
 }
 
 // 대응 원본: tests/integration/test_storage_concurrency.py::test_history_restore_rejects_base_changed_by_separate_connection
-TEST_CASE("PLAN-W1-0021 history restore rejects base changed by separate connection", "[store][storage][PLAN-W1-0021]")
+TEST_CASE("PLAN-W1-0021 history restore rejects base changed by separate connection", "[store][storage][PLAN-W1-0021][WTL-CAP-NC-023]")
 {
 	C_FIXTURE Fixture("p0021");
 	const std::vector<domain::S_CARD> Cards = create_cards(Fixture, { u8s(u8"복구 대상") });

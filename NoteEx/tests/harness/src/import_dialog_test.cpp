@@ -582,7 +582,7 @@ TEST_CASE("IMPORT-DLG modal run starts the import with the document read after a
 		active, Log.Ports()));
 }
 
-TEST_CASE("IMPORT-HOST reads on a worker thread and commits and reports on the owner thread", "[import][harness][win32]")
+TEST_CASE("IMPORT-HOST reads on a worker thread and commits and reports on the owner thread", "[import][harness][win32][WTL-CAP-FI-020]")
 {
 	C_IMPORT_FIXTURE Fixture("threads");
 	C_IMPORT_WORKER_HOST Host;

@@ -182,7 +182,7 @@ namespace
 	}
 }
 
-TEST_CASE("W2-Z5 save coordinator core", "[W2-Z5][core][application][save]")
+TEST_CASE("W2-Z5 save coordinator core", "[W2-Z5][core][application][save][WTL-CAP-NC-022]")
 {
 	std::vector<std::string> output;
 

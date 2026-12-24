@@ -1802,7 +1802,7 @@ TEST_CASE("W4 list refresh clears selection and current row but keeps scroll and
 }
 
 TEST_CASE("W4 deleting cards leaves no selection or current row even when one card fails",
-	"[W4-select]")
+	"[W4-select][WTL-CAP-FI-068][WTL-CAP-NC-026]")
 {
 	// 원본 _delete_cards 는 성공과 실패 모두 refresh() 로 끝난다.
 	C_PAGE_FIXTURE Fixture;

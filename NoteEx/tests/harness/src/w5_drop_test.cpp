@@ -792,7 +792,7 @@ TEST_CASE("PLAN-W5-0010 mixed local and nonlocal urls are refused", "[W5-drop]")
 }
 
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_single_file_drop_connects_and_starts_cursor_at_zero
-TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][WTL-CAP-TI-017]")
+TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][WTL-CAP-TI-017][WTL-CAP-FI-079]")
 {
 	C_PAGE Fixture;
 	const auto Path = Fixture.File(L"single.md", std::wstring(L"첫 줄\n둘째 줄"));

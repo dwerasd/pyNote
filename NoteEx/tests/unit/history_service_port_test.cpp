@@ -185,7 +185,7 @@ TEST_CASE("PLAN-W7-0001 history lists every previous string and document events 
 }
 
 // 대응 원본: tests/integration/test_history_service.py::test_restore_creates_child_of_current_and_preserves_both_sides
-TEST_CASE("PLAN-W7-0002 restore creates child of current and preserves both sides", "[store][storage][PLAN-W7-0002]")
+TEST_CASE("PLAN-W7-0002 restore creates child of current and preserves both sides", "[store][storage][PLAN-W7-0002][WTL-CAP-PD-020][WTL-CAP-NC-024]")
 {
 	C_FIXTURE Fixture("w70002");
 	const domain::S_CARD Initial = create_history_card(Fixture);

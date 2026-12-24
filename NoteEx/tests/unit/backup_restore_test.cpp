@@ -174,7 +174,7 @@ TEST_CASE("기존 세트가 없는 자리로는 overwrite 없이 복원한다", 
 }
 
 // 대응 원본: tests/integration/test_backup.py::test_corrupt_backup_is_rejected_before_destination_changes
-TEST_CASE("손상된 백업으로는 복원하지 않고 대상도 건드리지 않는다", "[core][storage][backup]")
+TEST_CASE("손상된 백업으로는 복원하지 않고 대상도 건드리지 않는다", "[core][storage][backup][WTL-CAP-PD-033]")
 {
 	C_TEMP_TREE               Tree("restore_corrupt");
 	C_PROBE_FILE_SYSTEM       FileSystem;
@@ -195,7 +195,7 @@ TEST_CASE("손상된 백업으로는 복원하지 않고 대상도 건드리지 
 
 // 대응 원본: tests/integration/test_backup.py::test_restore_rejects_sidecar_directory_before_database_set_changes
 // (backup.py 의 _validate_restore_targets :490~496).
-TEST_CASE("복원 대상 세트에 일반 파일이 아닌 경로가 있으면 아무것도 옮기기 전에 거절한다", "[core][storage][backup]")
+TEST_CASE("복원 대상 세트에 일반 파일이 아닌 경로가 있으면 아무것도 옮기기 전에 거절한다", "[core][storage][backup][WTL-CAP-PD-034]")
 {
 	C_TEMP_TREE               Tree("restore_sidecar_directory");
 	C_PROBE_FILE_SYSTEM       FileSystem;
@@ -271,7 +271,7 @@ TEST_CASE("복원 대상 세트의 심볼릭 링크는 거절한다", "[core][st
 
 // 대응 원본: tests/integration/test_backup.py::test_restore_rolls_back_database_set_when_publish_fails
 // (backup.py 의 :175~195 와 _restore_preserved_database_set :499~534).
-TEST_CASE("게시가 실패하면 원본 DB 세트를 통째로 되돌린다", "[core][storage][backup]")
+TEST_CASE("게시가 실패하면 원본 DB 세트를 통째로 되돌린다", "[core][storage][backup][WTL-CAP-PD-035][WTL-CAP-NC-038]")
 {
 	C_TEMP_TREE               Tree("restore_rollback");
 	C_PROBE_FILE_SYSTEM       FileSystem;

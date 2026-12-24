@@ -277,7 +277,7 @@ TEST_CASE("PLAN-W7-0008 import controller rejects extended whitespace without si
 	REQUIRE(pController->PendingCount() == 0);
 }
 
-TEST_CASE("PLAN-W7-0009 async import stays with document selected at start", "[application][import][PLAN-W7-0009]")
+TEST_CASE("PLAN-W7-0009 async import stays with document selected at start", "[application][import][PLAN-W7-0009][WTL-CAP-PL-014]")
 {
 	C_FIXTURE Fixture("w70009");
 	Fixture.Document("document-original");
@@ -401,7 +401,7 @@ TEST_CASE("PLAN-W7-0015 shutdown discards worker failure without signal or route
 		u8s(u8"종료 중인 가져오기 실패 결과를 폐기합니다: window=shutdown-failure-window") });
 }
 
-TEST_CASE("PLAN-W7-0016 committed import finishes routing after shutdown begins", "[application][import][PLAN-W7-0016]")
+TEST_CASE("PLAN-W7-0016 committed import finishes routing after shutdown begins", "[application][import][PLAN-W7-0016][WTL-CAP-PL-017][WTL-CAP-NC-028]")
 {
 	C_FIXTURE Fixture("w70016");
 	Fixture.Document();

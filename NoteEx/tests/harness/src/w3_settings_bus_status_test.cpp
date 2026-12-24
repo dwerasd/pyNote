@@ -324,7 +324,7 @@ TEST_CASE("PLAN-W1-0005 data policy object defaults preview lines to three", "[W
 }
 
 TEST_CASE("CAP-PL-005 storage policy loads typed fields after migration and rejects invalid rows",
-	"[W3-settings-bus-status][WTL-CAP-PL-005]")
+	"[W3-settings-bus-status][WTL-CAP-PL-005][WTL-CAP-FI-116]")
 {
 	C_POLICY_FIXTURE Fixture;
 	{

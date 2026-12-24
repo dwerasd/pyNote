@@ -326,7 +326,7 @@ TEST_CASE("v0003 은 정상 데이터에서 여덟 트리거를 만든다", "[co
 
 // 대응 원본: v0003_storage_invariants.py:47~149 의 여덟 트리거 본문.
 // 원본 시험은 트리거의 존재만 확인한다 - 실제 중단 여부의 pytest node ID 는 W0 T4 역보강 대기다.
-TEST_CASE("v0003 의 여덟 트리거는 각자 지키는 연산을 실제로 중단시킨다", "[core][storage][migration]")
+TEST_CASE("v0003 의 여덟 트리거는 각자 지키는 연산을 실제로 중단시킨다", "[core][storage][migration][WTL-CAP-PD-011][WTL-CAP-PD-012]")
 {
 	const C_TEMP_DB temp("v0003_trigger_abort");
 	pynote::core::storage::C_DATABASE db;

@@ -419,7 +419,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_main_window_integration.py::test_startup_recovery_precedes_workspace_and_applies_three_choices[recover]
-TEST_CASE("PLAN-W6-0048 start-up recovery asks before any window and recover reopens the draft", "[W6-app][PLAN-W6-0048]")
+TEST_CASE("PLAN-W6-0048 start-up recovery asks before any window and recover reopens the draft", "[W6-app][PLAN-W6-0048][WTL-CAP-FI-013]")
 {
 	S_SINGLE App(E_CHOICE::Recover);
 	CHECK(App.Asks[0].eContext == E_CONTEXT::Startup);
@@ -472,7 +472,7 @@ TEST_CASE("PLAN-W6-0053 later for two drafts restores no editor and asks nothing
 }
 
 // 대응 원본: tests/ui/test_main_window_integration.py::test_later_suppression_user_reselection_follows_three_choices[later]
-TEST_CASE("PLAN-W6-0055 choosing later again on reselection keeps the draft closed", "[W6-app][PLAN-W6-0055]")
+TEST_CASE("PLAN-W6-0055 choosing later again on reselection keeps the draft closed", "[W6-app][PLAN-W6-0055][WTL-CAP-FI-088]")
 {
 	run_reselection(E_CHOICE::Later);
 }
@@ -564,7 +564,7 @@ TEST_CASE("PLAN-W6-0097 two windows are asked before restore and both discard", 
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_global_later_suppression_expires_when_window_manager_restarts
-TEST_CASE("PLAN-W6-0098 later lasts only until the application restarts", "[W6-app][PLAN-W6-0098]")
+TEST_CASE("PLAN-W6-0098 later lasts only until the application restarts", "[W6-app][PLAN-W6-0098][WTL-CAP-NC-020]")
 {
 	S_SINGLE App(E_CHOICE::Later);
 	save_editor_state(App.Fixture, App.Seed.sDocumentId, App.Seed.sCardId);

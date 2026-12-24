@@ -105,7 +105,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_dialog_open_activates_existing_owner_without_creating_window
-TEST_CASE("PLAN-W7-0048 opening an owned document from the list activates its window", "[w7-app-dialogs][PLAN-W7-0048]")
+TEST_CASE("PLAN-W7-0048 opening an owned document from the list activates its window", "[w7-app-dialogs][PLAN-W7-0048][WTL-CAP-FI-043]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_OWNED_CHOICE Choice = choose_owned_document(Fixture);
@@ -116,7 +116,7 @@ TEST_CASE("PLAN-W7-0048 opening an owned document from the list activates its wi
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_dialog_new_window_open_checks_existing_owner_before_creation
-TEST_CASE("PLAN-W7-0049 opening an owned document in a new window activates its window instead", "[w7-app-dialogs][PLAN-W7-0049]")
+TEST_CASE("PLAN-W7-0049 opening an owned document in a new window activates its window instead", "[w7-app-dialogs][PLAN-W7-0049][WTL-CAP-FI-044]")
 {
 	C_APP_FIXTURE Fixture;
 	const S_OWNED_CHOICE Choice = choose_owned_document(Fixture);
@@ -127,7 +127,7 @@ TEST_CASE("PLAN-W7-0049 opening an owned document in a new window activates its 
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_dialog_new_window_open_rejects_archived_document_without_window
-TEST_CASE("PLAN-W7-0051 an archived document opens no window and the list stays", "[w7-app-dialogs][PLAN-W7-0051]")
+TEST_CASE("PLAN-W7-0051 an archived document opens no window and the list stays", "[w7-app-dialogs][PLAN-W7-0051][WTL-CAP-FI-039]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sArchived = Fixture.CreateDocument(u8"보관 문서"_s, 1);
@@ -149,7 +149,7 @@ TEST_CASE("PLAN-W7-0051 an archived document opens no window and the list stays"
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_dialog_stays_open_when_leave_gate_refuses_document_switch
-TEST_CASE("PLAN-W6-0086 the list stays when the leave gate refuses the document switch", "[w7-app-dialogs][PLAN-W6-0086]")
+TEST_CASE("PLAN-W6-0086 the list stays when the leave gate refuses the document switch", "[w7-app-dialogs][PLAN-W6-0086][WTL-CAP-NC-031]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sOther = Fixture.CreateDocument(u8"전환 대상"_s, 1);
@@ -209,7 +209,7 @@ TEST_CASE("PLAN-W3-0010 settings saved from the window's dialog reach that windo
 }
 
 // 대응 원본: tests/ui/test_document_navigator.py::test_trashed_document_is_hidden_and_can_be_restored
-TEST_CASE("PLAN-W7-0024 trashing from the window's document list refills the window that showed it (app half)", "[w7-app-dialogs][PLAN-W7-0024]")
+TEST_CASE("PLAN-W7-0024 trashing from the window's document list refills the window that showed it (app half)", "[w7-app-dialogs][PLAN-W7-0024][WTL-CAP-FI-018]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.CreateDocument(u8"첫 문서"_s, 1);
@@ -323,7 +323,7 @@ TEST_CASE("PLAN-W7-0052 a result activated in the search window opens in the own
 }
 
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_search_result_activation_hides_dialog_and_focuses_editor
-TEST_CASE("PLAN-W5-0049 a result activated in the app hides the search window and focuses the editor (app half)", "[w7-app-dialogs][PLAN-W5-0049]")
+TEST_CASE("PLAN-W5-0049 a result activated in the app hides the search window and focuses the editor (app half)", "[w7-app-dialogs][PLAN-W5-0049][WTL-CAP-FI-055]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"검색 문서"_s, 1);
