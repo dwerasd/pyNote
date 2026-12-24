@@ -3,10 +3,13 @@
 
 #include "CApplication.h"
 #include "CCardList.h"
+#include "pynote/core/application/draft_coordinator.h"
 #include "pynote/platform/win32_device_settings.h"
 
 #include <algorithm>
 #include <CommCtrl.h>
+#include <ctime>
+#include <cwchar>
 #include <limits>
 #include <utility>
 
@@ -257,6 +260,8 @@ void C_MAIN::on_page_content_changed_()
 		const bool bPublished = m_pApplication->PublishDocumentChange(*m_sDocumentId);
 		if (!bPublished) { DBGPRINT(L"문서 변경 발행 뒤 소유 매핑 재계산에 실패했습니다"); }
 	}
+	// 저장이 끝나 깨끗해지면 초안 통지는 끝난 것이다(원본의 "저장됨" 이 덮는다).
+	if (m_DraftNotice && !m_DocumentPage.HasDirtySession()) { m_DraftNotice.reset(); }
 	this->update_status_();
 }
 
@@ -277,7 +282,11 @@ void C_MAIN::update_status_()
 {
 	if (!m_pApplication || !m_hStatus || !::IsWindow(m_hStatus)) { return; }
 	std::wstring sText;
-	if (!m_sDocumentId) { sText = pynote::shell::ComposeEmptyStatusText(); }
+	if (!m_sDocumentId)
+	{
+		sText = pynote::shell::ComposeEmptyStatusText();
+		m_sShownSaveState.clear();
+	}
 	else
 	{
 		const auto Stats = pynote::shell::CountActiveCards(
@@ -288,11 +297,100 @@ void C_MAIN::update_status_()
 			DBGPRINT(L"상태 바 카드 계수에 실패했습니다");
 			return;
 		}
-		sText = pynote::shell::ComposeStatusText(Stats->nCards, Stats->nCodepoints,
-			pynote::shell::ComposeSaveStateText(m_DocumentPage.HasSession(),
-				m_DocumentPage.HasDirtySession(), m_DocumentPage.HasSaveFailed()));
+		m_sShownSaveState = this->save_state_text_();
+		sText = pynote::shell::ComposeStatusText(Stats->nCards, Stats->nCodepoints, m_sShownSaveState);
 	}
 	::SendMessageW(m_hStatus, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(sText.c_str()));
+}
+
+// 원본 _update_status(main_window.py:716~) 는 세션이 있고 dirty 거나 저장 실패일 때만 편집기의 상태
+// 문구를 싣는다. 초안 통지는 그 문구다.
+std::wstring C_MAIN::save_state_text_() const
+{
+	const bool bSession = m_DocumentPage.HasSession();
+	const bool bDirty = m_DocumentPage.HasDirtySession();
+	const bool bCardFailed = m_DocumentPage.HasSaveFailed();
+	if (bSession && m_DraftNotice)
+	{
+		const auto Session = m_pApplication->DraftCoordinator().Session(m_DraftNotice->sDraftId);
+		if (Session && Session->sDocumentId == *m_sDocumentId &&
+			(m_DraftNotice->bFailed || (bDirty && !bCardFailed)))
+		{
+			return(m_DraftNotice->sText);
+		}
+	}
+	return(pynote::shell::ComposeSaveStateText(bSession, bDirty, bCardFailed));
+}
+
+// 문안이 바뀔 때만 다시 쓴다 - 타자마다 카드 계수 질의를 돌리지 않는다.
+void C_MAIN::refresh_save_state_()
+{
+	if (m_bCleaned || !m_pApplication || !m_sDocumentId) { return; }
+	if (this->save_state_text_() != m_sShownSaveState) { this->update_status_(); }
+}
+
+// 원본 _sync_session - 새 편집은 "초안 보호됨" 을 "편집 중" 으로 되돌리고 실패 표시는 남긴다.
+void C_MAIN::OnDraftEdited()
+{
+	if (m_DraftNotice && !m_DraftNotice->bFailed) { m_DraftNotice.reset(); }
+	this->refresh_save_state_();
+}
+
+// 원본 _handle_draft_protected(card_editor.py:1307~) - 카드 저장 실패 표시는 덮지 않는다.
+void C_MAIN::ShowDraftProtected(const std::string& _sDraftId, std::int64_t _nUpdatedAtUs)
+{
+	if (m_bCleaned || m_DocumentPage.HasSaveFailed()) { return; }
+	const __time64_t nSeconds = static_cast<__time64_t>(_nUpdatedAtUs / 1000000);
+	std::tm Local{};
+	wchar_t szTime[16]{};
+	if (::_localtime64_s(&Local, &nSeconds) != 0 ||
+		std::wcsftime(szTime, ARRAYSIZE(szTime), L"%H:%M:%S", &Local) == 0)
+	{
+		DBGPRINT(L"초안 보호 시각 변환에 실패했습니다");
+		return;
+	}
+	m_DraftNotice = S_DRAFT_NOTICE{ _sDraftId, std::wstring(L"초안 보호됨 ") + szTime, false };
+	this->refresh_save_state_();
+}
+
+// 원본 _handle_draft_write_failed(card_editor.py:1330~).
+void C_MAIN::ShowDraftWriteFailed(const std::string& _sDraftId, const std::wstring& _sMessage)
+{
+	if (m_bCleaned) { return; }
+	m_DraftNotice = S_DRAFT_NOTICE{ _sDraftId, L"저장 실패 — 다시 시도: " + _sMessage, true };
+	this->refresh_save_state_();
+}
+
+// 원본 event(WindowDeactivate) -> protect_open_pages_quietly. 전환은 막지 않는다.
+void C_MAIN::protect_on_deactivate_()
+{
+	if (m_bCleaned) { return; }
+	// 원본 protect_now 는 먼저 _sync_session 을 돌린다 - 앞선 "초안 보호됨" 은 "편집 중" 이 된다.
+	if (m_DraftNotice && !m_DraftNotice->bFailed) { m_DraftNotice.reset(); }
+	try
+	{
+		if (!m_DocumentPage.Protect())
+		{
+			DBGPRINT(L"창 전환 전 recovery draft를 보호하지 못했습니다: document=%s",
+				m_sDocumentId ? wide(*m_sDocumentId).c_str() : L"");
+		}
+	}
+	catch (...)
+	{
+		DBGPRINT(L"창 비활성화 전 recovery draft 보호에 실패했습니다");
+	}
+	this->refresh_save_state_();
+}
+
+// 새 페이지를 세우지 못한 창은 문서를 쥐지 않는다 - 앞 문서 id 가 남으면 그 문서는 다시 열리지
+// 않고(같은 문서 조기 반환), 새 id 가 남으면 빈 pane 이 그 문서를 점유한다.
+void C_MAIN::abandon_document_()
+{
+	m_DocumentPage.Cleanup();
+	m_sDocumentId.reset();
+	m_pApplication->RebindWindowDocument(m_Token, std::nullopt);
+	this->update_title_();
+	this->update_status_();
 }
 
 // m_sDocumentId 의 페이지를 두 pane 에 세우고 창과 잇는다.
@@ -330,7 +428,11 @@ bool C_MAIN::open_page_()
 bool C_MAIN::show_document_(const std::string& _sDocumentId)
 {
 	std::optional<std::pair<int, int>> SplitSizes;
-	if (!m_pApplication->LoadDocumentSplit(m_sWorkspaceId, _sDocumentId, &SplitSizes)) { return(false); }
+	if (!m_pApplication->LoadDocumentSplit(m_sWorkspaceId, _sDocumentId, &SplitSizes))
+	{
+		this->abandon_document_();
+		return(false);
+	}
 	// 페이지 생성은 편집면에 포커스를 주며 창까지 활성화한다. 다른 창에서 일하던 사용자의
 	// 자리를 빼앗지 않도록 되돌린다(원본 setFocus 는 비활성 창을 활성화하지 않는다).
 	const HWND hOtherFocus = ::GetFocus();
@@ -338,7 +440,11 @@ bool C_MAIN::show_document_(const std::string& _sDocumentId)
 		!::IsChild(this->m_hWnd, hOtherFocus);
 	m_Splitter.SetSplitSizesDip(SplitSizes);
 	m_sDocumentId = _sDocumentId;
-	if (!this->open_page_()) { return(false); }
+	if (!this->open_page_())
+	{
+		this->abandon_document_();
+		return(false);
+	}
 	if (bOtherWindow && ::IsWindow(hOtherFocus)) { ::SetFocus(hOtherFocus); }
 	if (!m_pApplication->RebindWindowDocument(m_Token, m_sDocumentId))
 	{
@@ -468,11 +574,18 @@ pynote::core::application::E_LEAVE_RESULT C_MAIN::RequestLeave()
 
 bool C_MAIN::PersistState()
 {
-	const bool bPage = m_DocumentPage.PersistState(m_Splitter.SplitSizesDip());
+	// 문서가 없는 창은 적을 UI 상태가 없다 - 실패로 치면 그 창은 닫히지 않는다.
+	const bool bPage = !m_sDocumentId || m_DocumentPage.PersistState(m_Splitter.SplitSizesDip());
+	const bool bSession = this->PersistSessionState();
+	return(bPage && bSession);
+}
+
+bool C_MAIN::PersistSessionState()
+{
 	const bool bWorkspace = m_pApplication &&
 		m_pApplication->PersistWindowState(m_Token, m_sWorkspaceId, m_sDocumentId);
 	const bool bGeometry = this->save_geometry();
-	return(bPage && bWorkspace && bGeometry);
+	return(bWorkspace && bGeometry);
 }
 
 bool C_MAIN::Cleanup()
@@ -604,11 +717,17 @@ LRESULT C_MAIN::OnActivate(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 	{
 		const HWND hFocus = ::GetFocus();
 		if (hFocus && ::IsChild(this->m_hWnd, hFocus)) { m_hLastFocus = hFocus; }
-		// 원본 protect_open_pages_quietly(main_window.py event WindowDeactivate): 대화상자 없이 초안만
-		// 보호한다. 조합 중이면 아무것도 쓰지 않고, 비활성화는 막지 않는다.
-		m_DocumentPage.Protect();
+		this->protect_on_deactivate_();
 	}
 	_bHandled = FALSE;
+	return(0);
+}
+
+// 원본의 세션 종료에는 commitDataRequest 처리기가 없어 WM_QUERYENDSESSION 은 그대로 승인되고,
+// WM_ENDSESSION(참) 에서 aboutToQuit -> prepare_shutdown 이 돈다. closeEvent 도 질문도 없다.
+LRESULT C_MAIN::OnEndSession(UINT, WPARAM _wParam, LPARAM, BOOL&)
+{
+	if (_wParam != FALSE && m_pApplication) { m_pApplication->EndSession(); }
 	return(0);
 }
 

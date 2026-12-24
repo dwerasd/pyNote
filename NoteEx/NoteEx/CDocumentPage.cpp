@@ -11,6 +11,7 @@
 #endif
 
 #include "Resource.h"
+#include "CThreadModalGuard.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/core/application/first_input_capture.h"
@@ -637,6 +638,8 @@ bool C_DOCUMENT_PAGE::Init(
 	State.bCardSaveFailed = false;
 	State.sDraftId.reset();
 	State.sCurrentCardId.reset();
+	// 새 페이지의 출처 필터는 "모두" 다 - 앞 문서의 값이 남으면 새 콤보와 어긋난다.
+	State.eSourceFilter.reset();
 	State.hInstance = _hInstance;
 	State.hListHost = _hListHost;
 	State.hEditorHost = _hEditorHost;
@@ -1007,9 +1010,13 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 	if (m_pState->LeavePrompt) { eChoice = m_pState->LeavePrompt(m_pState->hEditor); }
 	else
 	{
-		const int nChoice = ::MessageBoxW(m_pState->hEditor,
-			L"변경 내용을 저장하고 편집을 닫으시겠습니까?", L"NoteEx",
-			MB_YESNOCANCEL | MB_ICONQUESTION);
+		int nChoice = IDCANCEL;
+		{
+			const C_THREAD_MODAL_GUARD Guard(m_pState->hEditor);
+			nChoice = ::MessageBoxW(m_pState->hEditor,
+				L"변경 내용을 저장하고 편집을 닫으시겠습니까?", L"NoteEx",
+				MB_YESNOCANCEL | MB_ICONQUESTION);
+		}
 		eChoice = nChoice == IDYES ? E_LEAVE_CHOICE::Save :
 			nChoice == IDNO ? E_LEAVE_CHOICE::Discard : E_LEAVE_CHOICE::Cancel;
 	}
@@ -1333,11 +1340,16 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 			// CEILING: 원본 세 버튼 라벨(저장 후 삭제 / 그대로 삭제 / 취소)은 comctl32 v6
 			// TaskDialog 가 있어야 하고 이 앱은 v6 매니페스트를 요구하지 않는다 - CanLeave 의
 			// 기본 대화상자와 같은 MB_YESNOCANCEL 근사이며 기본 단추는 취소다.
-			const int nChoice = ::MessageBoxW(State.hEditor,
-				L"저장하지 않은 변경이 있습니다.\n"
-				L"예: 저장 후 삭제 / 아니요: 그대로 삭제 / 취소: 삭제하지 않음",
-				L"편집 중인 카드 삭제",
-				MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+			int nChoice = IDCANCEL;
+			{
+				// 원본 상자는 ApplicationModal 이다 - 질문 중에는 다른 창도 막는다.
+				const C_THREAD_MODAL_GUARD Guard(State.hEditor);
+				nChoice = ::MessageBoxW(State.hEditor,
+					L"저장하지 않은 변경이 있습니다.\n"
+					L"예: 저장 후 삭제 / 아니요: 그대로 삭제 / 취소: 삭제하지 않음",
+					L"편집 중인 카드 삭제",
+					MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+			}
 			eChoice = nChoice == IDYES ? E_DRAG_DELETE_CHOICE::Save :
 				nChoice == IDNO ? E_DRAG_DELETE_CHOICE::Discard : E_DRAG_DELETE_CHOICE::Cancel;
 		}

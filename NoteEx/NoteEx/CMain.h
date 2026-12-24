@@ -22,6 +22,7 @@
 #include "CWindowLayout.h"
 #include "pynote/core/application/window_lifecycle.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -81,7 +82,22 @@ private:
 	bool m_bFocusMode{ false };
 	bool m_bD2DReady{ false };
 	bool m_bCleaned{ false };
+	// 상태 바에 편집기 상태 대신 싣는 초안 통지다(원본 _set_status 의 "초안 보호됨"·"저장 실패"). 그
+	// 초안의 세션을 쥐고 있을 때만 쓴다.
+	struct S_DRAFT_NOTICE
+	{
+		std::string sDraftId;
+		std::wstring sText;
+		bool bFailed{ false };
+	};
+	std::optional<S_DRAFT_NOTICE> m_DraftNotice{};
+	// 마지막으로 상태 바에 쓴 저장 상태 문안이다.
+	std::wstring m_sShownSaveState;
 
+	std::wstring save_state_text_() const;
+	void refresh_save_state_();
+	void protect_on_deactivate_();
+	void abandon_document_();
 	bool save_geometry();
 	bool restore_geometry(bool _bAllowLegacyFallback, bool* _pbMaximized);
 	void layout_children();
@@ -111,6 +127,12 @@ public:
 	bool Protect();
 	pynote::core::application::E_LEAVE_RESULT RequestLeave();
 	bool PersistState();
+	// 세션 종료의 저장이다 - 작업 공간 행과 창 geometry 만 쓴다(원본 persist_window_state).
+	bool PersistSessionState();
+	// 초안 서비스의 통지다. 편집(유휴 타이머 재설정)·보호 완료·쓰기 실패.
+	void OnDraftEdited();
+	void ShowDraftProtected(const std::string& _sDraftId, std::int64_t _nUpdatedAtUs);
+	void ShowDraftWriteFailed(const std::string& _sDraftId, const std::wstring& _sMessage);
 	bool Cleanup();
 	void DestroyNative();
 	bool PreTranslateMessage(MSG* _pMessage);
@@ -142,6 +164,7 @@ public:
 		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 		MESSAGE_HANDLER(WM_NCDESTROY, OnNcDestroy)
 		MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)
+		MESSAGE_HANDLER(WM_ENDSESSION, OnEndSession)
 		MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
 		MESSAGE_HANDLER(WM_SIZE, OnSize)
@@ -170,6 +193,7 @@ public:
 	LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled);
 	LRESULT OnNcDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled);
 	LRESULT OnActivate(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled);
+	LRESULT OnEndSession(UINT, WPARAM _wParam, LPARAM, BOOL&);
 	LRESULT OnSetFocus(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&) { return(1); }
 	LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL& _bHandled);

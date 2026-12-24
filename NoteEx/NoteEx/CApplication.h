@@ -70,6 +70,10 @@ struct S_APPLICATION_SERVICES
 	std::function<UINT(HMENU, POINT)> TrackContextMenu;
 	std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> RunDrag;
 	std::function<void(HWND _hParent)> ShowAbout;
+	// 초안 나이(원본 time.monotonic_ns)와 쓰기 지연(perf_counter_ns)을 재는 단조 시계다.
+	// 비면 steady_clock 이다. 시험은 자기 시계를 넣어 나이 압력을 만든다.
+	std::function<std::int64_t()> DraftAgeClockUs;
+	std::function<std::int64_t()> DraftPerformanceClockNs;
 };
 
 S_APPLICATION_SERVICES ProductionServices();
@@ -269,6 +273,11 @@ public:
 	bool CreateDocumentInNewWindow();
 	void RequestCloseWindow(pynote::core::application::WINDOW_TOKEN _Token);
 	void RequestApplicationQuit();
+	// WM_ENDSESSION(참) 의 자리다. 원본 aboutToQuit -> prepare_shutdown(app.py:837~842) - 묻지 않고
+	// 전 창의 작업 공간 행과 geometry 를 적으며 복원 행을 지우지 않는다. 한 번만 돈다.
+	void EndSession();
+	// 대기 중인 초안 유휴 타이머 id 다(디스패처의 WM_TIMER). 시험이 만료를 직접 보낸다.
+	std::vector<UINT_PTR> PendingDraftTimers() const;
 	void NotifyWindowActivated(pynote::core::application::WINDOW_TOKEN _Token);
 	void NotifyWindowNcDestroy(pynote::core::application::WINDOW_TOKEN _Token);
 

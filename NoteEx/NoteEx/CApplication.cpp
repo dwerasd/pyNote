@@ -5,6 +5,7 @@
 #include "CDocumentListShell.h"
 #include "CMain.h"
 #include "CSearchDialog.h"
+#include "CThreadModalGuard.h"
 #include "CWindowLayout.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/document_service.h"
@@ -47,6 +48,9 @@ namespace
 	// 포스트의 lParam 0 이 std::wstring* 로 해석되면 프로세스가 죽는다.
 	constexpr UINT WM_NOTEEX_OPEN_FILE = WM_APP + 22;
 	constexpr UINT_PTR MAINTENANCE_TIMER_ID = 1;
+	// 초안 유휴 타이머의 첫 id 다. 유지보수 타이머와 겹치지 않고 걸 때마다 새 id 라, 이미 죽인
+	// 타이머의 남은 WM_TIMER 는 어느 초안에도 닿지 않는다.
+	constexpr UINT_PTR DRAFT_TIMER_FIRST_ID = 0x1000;
 
 	std::string utf8(const std::wstring& _sValue)
 	{
@@ -78,8 +82,10 @@ namespace
 		return(Result);
 	}
 
-	// core 의 오류 문구는 좁은 한글 리터럴이라 CP949 바이트이고 sqlite 문구는 UTF-8 이다.
-	// CEILING: 둘이 한 문자열에 섞이면 sqlite 쪽 한글은 깨진다, core 문구를 u8 로 옮기면 해소.
+	// draft 서비스와 sqlite 의 문구는 UTF-8 이고, /utf-8 없이 빌드하는 core 의 좁은 한글 리터럴
+	// (storage/backup.cpp 등)은 CP949 바이트다.
+	// CEILING: 둘이 한 문자열에 섞이면(backup.cpp 는 CP949 문구 뒤에 UTF-8 경로를 붙인다) 전체를
+	// CP949 로 읽어 UTF-8 쪽 한글 - sqlite 문구와 파일 경로 - 이 깨진다. core 문구를 u8 로 옮기면 해소.
 	std::wstring error_text(const std::string& _sValue)
 	{
 		std::wstring sText = wide(_sValue);
@@ -106,6 +112,28 @@ namespace
 		return(std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
 	}
+
+	// 초안 나이와 쓰기 지연은 단조시계다(원본 draft_coordinator.py 의 time.monotonic_ns·
+	// perf_counter_ns) - 벽시계를 뒤로 돌려도 연속 입력의 보호가 밀리지 않는다.
+	std::int64_t steady_now_us()
+	{
+		return(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+	}
+
+	std::int64_t steady_now_ns()
+	{
+		return(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+	}
+
+	void write_draft_log(pynote::core::application::E_DRAFT_LOG_LEVEL _eLevel, const std::string& _sMessage)
+	{
+		using E_LEVEL = pynote::core::application::E_DRAFT_LOG_LEVEL;
+		const wchar_t* pszLevel = _eLevel == E_LEVEL::Info ? L"info" :
+			_eLevel == E_LEVEL::Warning ? L"warning" : L"error";
+		DBGPRINT(L"[draft/%s] %s", pszLevel, error_text(_sMessage).c_str());
+	}
 }
 
 S_APPLICATION_SERVICES ProductionServices()
@@ -115,6 +143,8 @@ S_APPLICATION_SERVICES ProductionServices()
 	Services.ShowMessage = [](HWND _hParent, const std::wstring& _sTitle,
 		const std::wstring& _sText, UINT _nIcon)
 	{
+		// 원본 QMessageBox 는 ApplicationModal 이다 - 상자가 막는 소유 창 말고도 이 스레드의 창을 막는다.
+		const C_THREAD_MODAL_GUARD Guard(_hParent);
 		::MessageBoxW(_hParent, _sText.c_str(), _sTitle.c_str(), MB_OK | _nIcon | MB_APPLMODAL);
 	};
 	// 원본 _activate_window(app.py:1082~1089) 의 4 단이다.
@@ -130,6 +160,8 @@ S_APPLICATION_SERVICES ProductionServices()
 	// 한다 - 매니페스트를 올리면 바꾼다. 기본 단추는 원본처럼 저장이다.
 	Services.AskLeave = [](HWND _hEditor)
 	{
+		// 질문 중에 다른 창을 고치면 그 창은 다시 묻지 않는다 - 원본처럼 전 창을 막는다.
+		const C_THREAD_MODAL_GUARD Guard(_hEditor);
 		const int nChoice = ::MessageBoxW(_hEditor,
 			L"저장하지 않은 변경이 있습니다.\n"
 			L"예: 저장 / 아니요: 버리기 / 취소: 계속 편집",
@@ -152,9 +184,12 @@ S_APPLICATION_SERVICES ProductionServices()
 		DWORD* _pEffect) { return(::DoDragDrop(_pData, _pSource, _nOkEffects, _pEffect)); };
 	Services.ShowAbout = [](HWND _hParent)
 	{
+		const C_THREAD_MODAL_GUARD Guard(_hParent);
 		CSimpleDialog<IDD_ABOUTBOX> dlg;
 		dlg.DoModal(_hParent);
 	};
+	Services.DraftAgeClockUs = &steady_now_us;
+	Services.DraftPerformanceClockNs = &steady_now_ns;
 	return(Services);
 }
 
@@ -204,6 +239,136 @@ struct CApplication::S_STATE : CMessageFilter
 	bool bGeometryMigrationAttempted{ false };
 	bool bMaintenanceTimerActive{ false };
 	std::uint64_t nIdentitySequence{ 1 };
+	struct S_DRAFT_TIMER
+	{
+		std::string sDraftId;
+		std::uint64_t nGeneration{ 0 };
+	};
+	std::map<UINT_PTR, S_DRAFT_TIMER> DraftTimers;
+	UINT_PTR nNextDraftTimer{ DRAFT_TIMER_FIRST_ID };
+	// 마지막 창 닫기·앱 종료의 질문 동안 온 파일 경로다. 거절되면 연다.
+	std::vector<std::wstring> HeldPaths;
+	int nHoldDepth{ 0 };
+	bool bSessionEnding{ false };
+
+	// 원본 DraftCoordinator 의 단발 QTimer 를 디스패처의 WM_TIMER 로 옮긴 자리다. 메시지 전용 창의
+	// 타이머는 모달 상자의 메시지 루프에서도 돌고 창이 사라지면 함께 사라진다.
+	void schedule_draft_timer(const pynote::core::application::S_DRAFT_SCHEDULER_COMMAND& _Command)
+	{
+		this->stop_draft_timer(_Command.sDraftId);
+		if (_Command.eAction == pynote::core::application::E_DRAFT_SCHEDULER_ACTION::Cancel ||
+			!::IsWindow(hDispatcher)) { return; }
+		const UINT nDelay = static_cast<UINT>(std::clamp<std::int64_t>(
+			_Command.nDelayMs, USER_TIMER_MINIMUM, USER_TIMER_MAXIMUM));
+		const UINT_PTR nTimer = nNextDraftTimer++;
+		if (::SetTimer(hDispatcher, nTimer, nDelay, nullptr) == 0)
+		{
+			DBGPRINT(L"초안 유휴 타이머 등록에 실패했습니다");
+			return;
+		}
+		DraftTimers.emplace(nTimer, S_DRAFT_TIMER{ _Command.sDraftId, _Command.nGeneration });
+	}
+
+	void stop_draft_timer(const std::string& _sDraftId)
+	{
+		std::erase_if(DraftTimers, [&](const auto& _Entry)
+		{
+			if (_Entry.second.sDraftId != _sDraftId) { return(false); }
+			::KillTimer(hDispatcher, _Entry.first);
+			return(true);
+		});
+	}
+
+	void stop_draft_timers()
+	{
+		for (const auto& Entry : DraftTimers) { ::KillTimer(hDispatcher, Entry.first); }
+		DraftTimers.clear();
+	}
+
+	bool fire_draft_timer(UINT_PTR _nTimer)
+	{
+		const auto it = DraftTimers.find(_nTimer);
+		if (it == DraftTimers.end()) { return(false); }
+		const S_DRAFT_TIMER Timer = it->second;
+		::KillTimer(hDispatcher, _nTimer);
+		DraftTimers.erase(it);
+		if (DraftCoordinator) { static_cast<void>(DraftCoordinator->OnTimer(Timer.sDraftId, Timer.nGeneration)); }
+		return(true);
+	}
+
+	// 초안을 쥔 창이다 - 한 문서는 한 창에만 열린다.
+	C_MAIN* window_for_draft(const std::string& _sDraftId)
+	{
+		const auto Session = DraftCoordinator->Session(_sDraftId);
+		if (!Session) { return(nullptr); }
+		for (const auto& Entry : Windows)
+		{
+			if (Entry.second && Entry.second->DocumentId() == Session->sDocumentId) { return(Entry.second.get()); }
+		}
+		return(nullptr);
+	}
+
+	void on_draft_scheduled(const pynote::core::application::S_DRAFT_SCHEDULER_COMMAND& _Command)
+	{
+		this->schedule_draft_timer(_Command);
+		// core 는 dirty 편집마다 다시 건다 - 방금 고쳤다는 통지이기도 하다.
+		if (_Command.eAction != pynote::core::application::E_DRAFT_SCHEDULER_ACTION::Arm) { return; }
+		if (C_MAIN* pWindow = this->window_for_draft(_Command.sDraftId)) { pWindow->OnDraftEdited(); }
+	}
+
+	void on_draft_protected(const pynote::core::application::S_DRAFT_PROTECTED_EVENT& _Event)
+	{
+		if (C_MAIN* pWindow = this->window_for_draft(_Event.sDraftId))
+		{
+			pWindow->ShowDraftProtected(_Event.sDraftId, _Event.nUpdatedAtUs);
+		}
+	}
+
+	void on_draft_failed(const pynote::core::application::S_DRAFT_FAILED_EVENT& _Event)
+	{
+		if (C_MAIN* pWindow = this->window_for_draft(_Event.sDraftId))
+		{
+			pWindow->ShowDraftWriteFailed(_Event.sDraftId, error_text(_Event.sMessage));
+		}
+	}
+
+	// 아직 파괴되지 않은 창 수다. 닫힌 창은 은퇴 포스트가 돌 때까지 레지스트리에 남는다.
+	std::size_t live_window_count() const
+	{
+		std::size_t nCount = 0;
+		for (const auto& Window : Registry.Snapshot())
+		{
+			const auto it = Windows.find(Window.Token);
+			if (it != Windows.end() && it->second && ::IsWindow(it->second->m_hWnd)) { ++nCount; }
+		}
+		return(nCount);
+	}
+
+	// 어느 스레드에서 불러도 된다. 받을지는 UI 스레드의 receive_path 가 정한다.
+	void post_path(std::wstring _sPath)
+	{
+		if (!::IsWindow(hDispatcher)) { return; }
+		auto pPath = std::make_unique<std::wstring>(std::move(_sPath));
+		if (::PostMessageW(hDispatcher, WM_NOTEEX_OPEN_FILE, 0,
+			reinterpret_cast<LPARAM>(pPath.get())) != FALSE)
+		{
+			// 디스패처가 소유권을 회수한다.
+			static_cast<void>(pPath.release());
+		}
+	}
+
+	void receive_path(std::wstring _sPath)
+	{
+		if (bAcceptNewWindows.load()) { this->open_path(_sPath); }
+		else if (nHoldDepth > 0) { HeldPaths.push_back(std::move(_sPath)); }
+	}
+
+	// 닫기·종료가 거절된 뒤다. 질문을 띄운 처리기를 빠져나간 다음에 열리도록 큐에 다시 싣는다.
+	void release_held_paths()
+	{
+		if (nHoldDepth != 0 || !bAcceptNewWindows.load()) { return; }
+		for (auto& sPath : std::exchange(HeldPaths, {})) { this->post_path(std::move(sPath)); }
+	}
 
 	BOOL PreTranslateMessage(MSG* _pMessage) override
 	{
@@ -294,9 +459,18 @@ struct CApplication::S_STATE : CMessageFilter
 			Database, *Repositories);
 		DraftCoordinator = std::make_unique<pynote::core::application::C_DRAFT_COORDINATOR>(
 			*DraftStore, DataPolicy->nDraftIdleMs,
-			[]() { return(now_us()); }, []() { return(now_us()); },
-			[]() { return(now_us() * 1000); },
-			[this]() { return(this->make_identity("draft")); });
+			[]() { return(now_us()); },
+			Services.DraftAgeClockUs ? Services.DraftAgeClockUs
+				: pynote::core::application::DraftClock(&steady_now_us),
+			Services.DraftPerformanceClockNs ? Services.DraftPerformanceClockNs
+				: pynote::core::application::DraftClock(&steady_now_ns),
+			[this]() { return(this->make_identity("draft")); }, pynote::core::storage::TextHash,
+			[this](const auto& _Command) { this->on_draft_scheduled(_Command); },
+			[this](const auto& _Event) { this->on_draft_protected(_Event); },
+			[this](const auto& _Event) { this->on_draft_failed(_Event); },
+			pynote::core::application::MakeFileDraftEmergencyWriter(
+				Absolute.parent_path() / L"recovery", BindingFileSystem));
+		DraftCoordinator->SetLogSink(&write_draft_log);
 		SaveCoordinator = std::make_unique<pynote::core::application::C_SAVE_COORDINATOR>(
 			Database, *Repositories, *DraftCoordinator, []() { return(now_us()); },
 			[this]() { return(this->make_identity("revision-event")); });
@@ -340,7 +514,7 @@ struct CApplication::S_STATE : CMessageFilter
 		{
 			// 파이프 스레드가 heap 으로 넘긴 경로다 - 소유권을 여기서 회수한다.
 			const std::unique_ptr<std::wstring> pPath(reinterpret_cast<std::wstring*>(_lParam));
-			if (pPath && pState->bAcceptNewWindows.load()) { pState->open_path(*pPath); }
+			if (pPath) { pState->receive_path(std::move(*pPath)); }
 			return(0);
 		}
 		if (_uMessage == WM_TIMER && _wParam == MAINTENANCE_TIMER_ID)
@@ -348,6 +522,7 @@ struct CApplication::S_STATE : CMessageFilter
 			pState->pOwner->RunAutomaticMaintenance();
 			return(0);
 		}
+		if (_uMessage == WM_TIMER && pState->fire_draft_timer(_wParam)) { return(0); }
 		return(::DefWindowProcW(_hWnd, _uMessage, _wParam, _lParam));
 	}
 
@@ -593,6 +768,9 @@ struct CApplication::S_STATE : CMessageFilter
 				return(it == Windows.end() || it->second->Cleanup());
 			},
 			[this, _Token]() {
+				// 원본 handle_window_close(app.py:817~828): 승인 뒤에도 다른 창이 남아 있고 종료 중이
+				// 아닐 때만 복원 행과 geometry 를 지운다. 닫는 창은 아직 살아 있다.
+				if (bSessionEnding || this->live_window_count() <= 1) { return; }
 				for (const auto& Window : Registry.Snapshot())
 				{
 					if (Window.Token == _Token)
@@ -778,6 +956,7 @@ struct CApplication::S_STATE : CMessageFilter
 		bD2DInitialized = false;
 		SearchDialog.Destroy();
 		SaveCoordinator.reset();
+		this->stop_draft_timers();
 		DraftCoordinator.reset();
 		DraftStore.reset();
 		CardService.reset();
@@ -877,24 +1056,21 @@ CApplication::E_INITIALIZE_RESULT CApplication::Initialize(
 		this->Shutdown();
 		return(E_INITIALIZE_RESULT::Failure);
 	}
-	// 복원 창을 먼저 세운 뒤 기동 경로를 연다 - 작업 공간을 대체하지 않는다(원본 app.py:1229~1231).
-	for (const std::wstring& sPath : _Options.Paths) { m_pState->open_path(sPath); }
+	// 복원 창 → 자동 유지보수(원본 restore_windows 끝의 start_automatic_maintenance, app.py:584) →
+	// 기동 경로(app.py:1228~1231) 순이다. 검사·백업 전의 DB 에 기동 파일을 적지 않는다. 경로는
+	// 작업 공간을 대체하지 않는다.
 	this->StartAutomaticMaintenance();
+	for (const std::wstring& sPath : _Options.Paths) { m_pState->open_path(sPath); }
 	m_pState->Instance.SetNewWindowHandler([State = m_pState.get()]() {
 		if (State->bAcceptNewWindows.load() && ::IsWindow(State->hDispatcher))
 		{
 			::PostMessageW(State->hDispatcher, WM_NOTEEX_NEW_WINDOW, 0, 0);
 		}
 	});
+	// 받을지는 UI 스레드가 정한다 - 파이프 스레드에서 버리면 질문 중에 온 경로가 닫기를 거절해도
+	// 열리지 않는다.
 	m_pState->Instance.SetOpenFileHandler([State = m_pState.get()](std::wstring _sPath) {
-		if (!State->bAcceptNewWindows.load() || !::IsWindow(State->hDispatcher)) { return; }
-		auto pPath = std::make_unique<std::wstring>(std::move(_sPath));
-		if (::PostMessageW(State->hDispatcher, WM_NOTEEX_OPEN_FILE, 0,
-			reinterpret_cast<LPARAM>(pPath.get())) != FALSE)
-		{
-			// 디스패처가 소유권을 회수한다.
-			static_cast<void>(pPath.release());
-		}
+		State->post_path(std::move(_sPath));
 	});
 	return(E_INITIALIZE_RESULT::Primary);
 }
@@ -918,6 +1094,7 @@ void CApplication::Shutdown()
 		m_pState->Registry.ReleaseOwnership(Token);
 	}
 	m_pState->Windows.clear();
+	m_pState->stop_draft_timers();
 	if (m_pState->hDispatcher)
 	{
 		::DestroyWindow(m_pState->hDispatcher);
@@ -993,13 +1170,49 @@ bool CApplication::CreateDocumentInNewWindow()
 void CApplication::RequestCloseWindow(pynote::core::application::WINDOW_TOKEN _Token)
 {
 	if (!m_pState->Registry.Contains(_Token)) { return; }
-	const bool bLast = m_pState->Registry.Snapshot().size() == 1;
-	if (bLast) { m_pState->bAcceptNewWindows.store(false); }
-	if (!m_pState->Lifecycle.CloseWindow(m_pState->participant(_Token), bLast) &&
-		m_pState->Lifecycle.AcceptsNewWindows())
+	// 창이 하나뿐이면 승인되는 순간 프로그램이 끝난다 - 묻는 동안 새 창은 받지 않고 파일은 붙잡는다.
+	const bool bAccepting = m_pState->bAcceptNewWindows.load();
+	const bool bOnly = m_pState->live_window_count() == 1;
+	if (bOnly)
 	{
-		m_pState->bAcceptNewWindows.store(true);
+		m_pState->bAcceptNewWindows.store(false);
+		++m_pState->nHoldDepth;
 	}
+	// 마지막 창인지는 원본처럼 승인 뒤에(DeleteRestoration) 정한다(app.py:817~822). lifecycle 에는
+	// 늘 비마지막으로 넘긴다 - 질문 동안 다른 창이 닫혔을 수 있다.
+	const bool bClosed = m_pState->Lifecycle.CloseWindow(m_pState->participant(_Token), false);
+	if (bOnly) { --m_pState->nHoldDepth; }
+	if (bClosed && m_pState->live_window_count() == 0)
+	{
+		m_pState->bAcceptNewWindows.store(false);
+		m_pState->HeldPaths.clear();
+	}
+	else if (bOnly)
+	{
+		m_pState->bAcceptNewWindows.store(bAccepting);
+		m_pState->release_held_paths();
+	}
+}
+
+void CApplication::EndSession()
+{
+	if (m_pState->bSessionEnding) { return; }
+	m_pState->bSessionEnding = true;
+	m_pState->bAcceptNewWindows.store(false);
+	for (C_MAIN* pWindow : this->Windows())
+	{
+		if (::IsWindow(pWindow->m_hWnd) && !pWindow->PersistSessionState())
+		{
+			DBGPRINT(L"세션 종료 전 창 상태 저장에 실패했습니다");
+		}
+	}
+}
+
+std::vector<UINT_PTR> CApplication::PendingDraftTimers() const
+{
+	std::vector<UINT_PTR> Result;
+	for (const auto& Entry : m_pState->DraftTimers) { Result.push_back(Entry.first); }
+	return(Result);
 }
 
 void CApplication::RequestApplicationQuit()
@@ -1010,10 +1223,16 @@ void CApplication::RequestApplicationQuit()
 		Participants.push_back(m_pState->participant(Window.Token));
 	}
 	if (Participants.empty()) { return; }
+	const bool bAccepting = m_pState->bAcceptNewWindows.load();
 	m_pState->bAcceptNewWindows.store(false);
-	if (!m_pState->Lifecycle.QuitApplication(Participants))
+	++m_pState->nHoldDepth;
+	const bool bQuit = m_pState->Lifecycle.QuitApplication(Participants);
+	--m_pState->nHoldDepth;
+	if (bQuit) { m_pState->HeldPaths.clear(); }
+	else
 	{
-		m_pState->bAcceptNewWindows.store(true);
+		m_pState->bAcceptNewWindows.store(bAccepting);
+		m_pState->release_held_paths();
 	}
 }
 
@@ -1180,10 +1399,13 @@ bool CApplication::PersistWindowState(
 	pynote::core::application::WINDOW_TOKEN _Token,
 	const std::string& _sWorkspaceId, const std::optional<std::string>& _sDocumentId)
 {
-	if (!m_pState->Registry.Contains(_Token) || !_sDocumentId || !m_pState->Repositories) { return(false); }
+	if (!m_pState->Registry.Contains(_Token) || !m_pState->Repositories) { return(false); }
+	// 문서가 없는 창(페이지를 세우지 못한 창)은 빈 행을 남긴다 - 거절하면 그 창은 닫히지도 않는다.
+	std::vector<std::string> DocumentIds;
+	if (_sDocumentId) { DocumentIds.push_back(*_sDocumentId); }
 	pynote::core::domain::S_WORKSPACE_WINDOW Saved;
 	if (m_pState->Repositories->SaveWorkspaceWindow(
-		_sWorkspaceId, { *_sDocumentId }, _sDocumentId, &Saved) !=
+		_sWorkspaceId, DocumentIds, _sDocumentId, &Saved) !=
 		pynote::core::storage::E_REPO_RESULT::Ok)
 	{
 		return(false);
