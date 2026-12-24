@@ -187,7 +187,8 @@ S_APPLICATION_SERVICES ProductionServices()
 	// 원본 _activate_window(app.py:1082~1089) 의 4 단이다.
 	Services.BringToFront = [](HWND _hWindow)
 	{
-		if (::IsIconic(_hWindow)) { ::ShowWindow(_hWindow, SW_RESTORE); }
+		// 최소화된 창은 원본 showNormal 처럼 최대화까지 풀어 보통 크기로 되살린다(SW_RESTORE 는 최대화로 되돌린다).
+		if (::IsIconic(_hWindow)) { ::ShowWindow(_hWindow, SW_SHOWNORMAL); }
 		else { ::ShowWindow(_hWindow, SW_SHOW); }
 		::BringWindowToTop(_hWindow);
 		// 전경 전환은 OS 규칙상 거절될 수 있다 - 시도하되 활성 토큰 등록이 관측 지점이다.

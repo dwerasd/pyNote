@@ -528,5 +528,8 @@
 	<ClCompile Include="harness\src\w7_app_card_trash_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="harness\src\finish3_shell_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
   </ItemGroup>
 </Project>
