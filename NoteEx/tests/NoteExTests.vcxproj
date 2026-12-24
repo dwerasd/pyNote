@@ -89,9 +89,11 @@
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
 	<ClInclude Include="..\NoteEx\CImportDialog.h" />
+	<ClInclude Include="..\NoteEx\CTextEditor.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="unit\utf16_offset_test.cpp" />
+    <ClCompile Include="unit\w5_edit_buffer_test.cpp" />
     <ClCompile Include="unit\database_test.cpp" />
     <ClCompile Include="unit\migration_runner_test.cpp" />
     <ClCompile Include="unit\migration_v0001_test.cpp" />
@@ -162,6 +164,7 @@
 	<ClCompile Include="..\NoteEx\CCardList.cpp" />
 	<ClCompile Include="..\NoteEx\CDocumentPage.cpp" />
 	<ClCompile Include="..\NoteEx\CSearchDialog.cpp" />
+	<ClCompile Include="..\NoteEx\CTextEditor.cpp" />
     <ClCompile Include="harness\src\win32_harness.cpp" />
     <ClCompile Include="harness\src\harness_smoke_test.cpp" />
     <ClCompile Include="harness\src\directwrite_imm32_p1_probe.cpp" />
@@ -179,6 +182,7 @@
 	<ClCompile Include="harness\src\w4_card_meta_test.cpp" />
 	<ClCompile Include="harness\src\w3_settings_bus_status_test.cpp" />
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp" />
+	<ClCompile Include="harness\src\w5_editor_surface_test.cpp" />
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">
       <!-- 상류 원본이라 경고를 손대지 않는다. -->
       <WarningLevel>TurnOffAllWarnings</WarningLevel>

@@ -3,6 +3,7 @@
 // ATL/WTL 은 CreateEvent 매크로가 살아 있을 때 읽어야 한다 - 아래 #undef 뒤에 두면
 // atlbase.h·atlapp.h 의 ::CreateEvent 호출이 식별자를 잃는다(실측 C3861/C2039).
 #include "CCardList.h"
+#include "CTextEditor.h"
 
 #ifdef CreateEvent
 #undef CreateEvent
@@ -15,13 +16,13 @@
 #include "pynote/core/application/save_coordinator.h"
 #include "pynote/core/application/workspace_state.h"
 #include "pynote/core/domain/card_list_projection.h"
+#include "pynote/core/domain/paragraph_parser.h"
 #include "pynote/core/storage/database.h"
 #include "pynote/core/storage/repositories.h"
 
 #include "CChangeBus.h"
 
 #include <CommCtrl.h>
-#include <Richedit.h>
 
 #include <algorithm>
 #include <chrono>
@@ -58,7 +59,6 @@ namespace
 		Normalized.reserve(_sValue.size());
 		for (std::size_t nIndex = 0; nIndex < _sValue.size(); ++nIndex)
 		{
-			// RichEdit(WM_GETTEXT, GT_DEFAULT 등가)는 단락 구분을 단독 CR 로 돌려준다 -
 			// P1 프로브 normalize_lf 와 같은 규칙으로 CR/CRLF 를 전부 LF 로 접는다.
 			if (_sValue[nIndex] == L'\r')
 			{
@@ -124,7 +124,6 @@ struct C_DOCUMENT_PAGE::S_STATE
 	HWND hSourceFilter{};
 	HWND hTrashButton{};
 	HWND hTooltip{};
-	HMODULE hRichEdit{};
 	storage::C_DATABASE* pDatabase{};
 	storage::C_REPOSITORIES* pRepositories{};
 	app::C_CARD_SERVICE* pCardService{};
@@ -138,6 +137,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	std::optional<std::string> sCurrentCardId{};
 	// 행 <-> 카드 매핑과 선택은 프로젝션이 단독 소유한다(구 ListCardIds 중복 소유 제거).
 	C_CARD_LIST CardList;
+	// hEditor 는 이 컨트롤의 창 핸들이다.
+	C_TEXT_EDITOR Editor;
 	C_DOCUMENT_PAGE::LeavePrompt LeavePrompt;
 	C_DOCUMENT_PAGE::DragDeletePrompt DragDelete;
 	C_DOCUMENT_PAGE::ChangeNotifier Notifier;
@@ -160,29 +161,20 @@ struct C_DOCUMENT_PAGE::S_STATE
 
 	std::string editor_text() const
 	{
-		const int nLength = ::GetWindowTextLengthW(hEditor);
-		std::wstring Text(static_cast<std::size_t>((std::max)(0, nLength)) + 1, L'\0');
-		const int nCopied = ::GetWindowTextW(hEditor, Text.data(), static_cast<int>(Text.size()));
-		Text.resize(static_cast<std::size_t>((std::max)(0, nCopied)));
-		return(utf8(std::move(Text)));
+		return(utf8(Editor.PlainText()));
 	}
 
 	std::int64_t cursor_position() const
 	{
-		CHARRANGE Range{};
-		::SendMessageW(hEditor, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&Range));
-		return((std::max)(0L, Range.cpMax));
+		return(static_cast<std::int64_t>(Editor.CursorPosition()));
 	}
 
-	void set_editor_text(const std::string& _sText, std::int64_t _nCursor = -1)
+	void set_editor_text(const std::string& _sText)
 	{
 		bSynchronizing = true;
 		const std::wstring Text = wide(_sText);
-		::SetWindowTextW(hEditor, Text.c_str());
-		const LONG nLength = static_cast<LONG>(::GetWindowTextLengthW(hEditor));
-		const LONG nCursor = _nCursor < 0 ? nLength : static_cast<LONG>((std::min<std::int64_t>)
-			((std::max<std::int64_t>)(0, _nCursor), nLength));
-		::SendMessageW(hEditor, EM_SETSEL, nCursor, nCursor);
+		// 커서는 끝이다. 본문보다 큰 위치는 컨트롤이 끝으로 자른다.
+		Editor.LoadText(Text, Text.size());
 		bSynchronizing = false;
 	}
 
@@ -300,7 +292,9 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 네이티브에는 그 신호 사슬이 없으므로 여기서 명시로 부른다(refresh_cards 가 S5 에서
 		// 델타 소비로 바뀌어도 이 관측은 그대로 남는다).
 		CardList.CancelPendingBrowse();
-		::SetFocus(hEditor);
+		// 본문을 바꾸지 않는 연결(첫 입력)은 포커스도 두어야 한다 - 포커스가 떠나며 확정된
+		// 조합에서 연결할 때 포커스를 도로 빼앗게 된다.
+		if (_bReplaceEditor) { ::SetFocus(hEditor); }
 		return(true);
 	}
 
@@ -361,22 +355,28 @@ struct C_DOCUMENT_PAGE::S_STATE
 		return(Card.sBody);
 	}
 
-	bool synchronize_editor(domain::E_CAPTURE_OPERATION_SOURCE _eSource)
+	// 편집 컨트롤의 본문 변경 통지를 받는 자리다.
+	void synchronize_editor(const S_TEXT_CHANGE& _Change)
 	{
-		if (bSynchronizing || bCleaned) { return(true); }
+		if (bSynchronizing || bCleaned) { return; }
 		const std::string sText = this->editor_text();
 		const std::int64_t nCursor = this->cursor_position();
+		const bool bPaste = _Change.eSource == E_TEXT_INPUT_SOURCE::Paste;
 		if (!sDraftId)
 		{
-			const auto Captured = FirstInput->OnMeaningfulInsertion(sText, _eSource);
-			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::CreationFailed) { return(false); }
-			if (Captured.sConnectedCardId && !this->open_card(*Captured.sConnectedCardId, false)) { return(false); }
+			if (_Change.eSource == E_TEXT_INPUT_SOURCE::None || _Change.nAddedChars == 0) { return; }
+			// 확정과 다음 조합이 함께 온 통지는 조합이 닫히는 확정에서 카드를 만든다.
+			if (Editor.IsComposing() && !bPaste) { return; }
+			if (domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(sText)) { return; }
+			const auto Captured = FirstInput->OnMeaningfulInsertion(sText,
+				bPaste ? domain::E_CAPTURE_OPERATION_SOURCE::Paste : domain::E_CAPTURE_OPERATION_SOURCE::Typing);
+			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::CreationFailed) { return; }
+			if (Captured.sConnectedCardId && !this->open_card(*Captured.sConnectedCardId, false)) { return; }
 			if (Captured.sConnectedCardId) { this->notify_change(); }
 		}
-		if (!sDraftId) { return(true); }
-		const auto Updated = pDraftCoordinator->UpdateSession(*sDraftId, sText, nCursor,
-			_eSource == domain::E_CAPTURE_OPERATION_SOURCE::Paste);
-		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return(false); }
+		if (!sDraftId) { return; }
+		const auto Updated = pDraftCoordinator->UpdateSession(*sDraftId, sText, nCursor, bPaste);
+		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return; }
 		if (sCurrentCardId)
 		{
 			// S5: 값이 실제로 바뀔 때만 통지한다 - synchronize_editor 는 카드가 더티인 동안
@@ -389,36 +389,12 @@ struct C_DOCUMENT_PAGE::S_STATE
 			Projection->SetCardDirty(*sCurrentCardId, bDirty);
 			if (bWasDirty != bDirty) { CardList.NotifyCardDirtyChanged(*sCurrentCardId); }
 		}
-		return(true);
-	}
-
-	static LRESULT CALLBACK EditorSubclass(
-		HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
-		UINT_PTR, DWORD_PTR _nReference)
-	{
-		auto* pState = reinterpret_cast<S_STATE*>(_nReference);
-		if (_uMessage == WM_NCDESTROY) { ::RemoveWindowSubclass(_hWnd, &S_STATE::EditorSubclass, 1); }
-		if (!pState || pState->bSynchronizing) { return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam)); }
-		if (_uMessage == WM_PASTE)
-		{
-			const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
-			pState->synchronize_editor(domain::E_CAPTURE_OPERATION_SOURCE::Paste);
-			return(nResult);
-		}
-		if (_uMessage == WM_CHAR)
-		{
-			const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
-			pState->synchronize_editor(domain::E_CAPTURE_OPERATION_SOURCE::Typing);
-			return(nResult);
-		}
-		return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam));
 	}
 
 	// hListHost 는 CMain 이 만들고 여러 문서를 거쳐 재사용하는 장수 pane 이다 - 페이지가
-	// 만들지도 부수지도 않으므로 WM_NCDESTROY 자동 해제(EditorSubclass 의 방식)를 쓸 수
-	// 없다. 제거는 Cleanup() 이 명시로 한다(spec §3.1.5, ratified departure). 서브클래스 id
-	// 2 다(EditorSubclass 가 이미 id 1 을 hEditor 에 쓴다). 자식 컨트롤의 WM_COMMAND 만
-	// 가로채고 나머지는 그대로 DefSubclassProc 로 흘려보낸다.
+	// 만들지도 부수지도 않으므로 WM_NCDESTROY 자동 해제를 쓸 수 없다. 제거는 Cleanup() 이
+	// 명시로 한다(spec §3.1.5, ratified departure). 서브클래스 id 는 2 다. 자식 컨트롤의
+	// WM_COMMAND 만 가로채고 나머지는 그대로 DefSubclassProc 로 흘려보낸다.
 	static LRESULT CALLBACK ListHostSubclass(
 		HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
 		UINT_PTR, DWORD_PTR _nReference)
@@ -512,8 +488,6 @@ bool C_DOCUMENT_PAGE::Init(
 		State.Projection->SetPreviewLineCount(
 			static_cast<std::size_t>((std::max<std::int64_t>)(1, Policy->nPreviewLines)));
 	}
-	State.hRichEdit = ::LoadLibraryW(L"Msftedit.dll");
-	if (!State.hRichEdit) { return(false); }
 	RECT CardListRect{ 0, 0, 1, 1 };
 	if (!State.CardList.Create(_hListHost, CardListRect, nullptr,
 		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL, WS_EX_CLIENTEDGE,
@@ -591,21 +565,22 @@ bool C_DOCUMENT_PAGE::Init(
 	State.hReplace = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
 		WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
 		0, 0, 1, 1, _hEditorHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_REPLACE), _hInstance, nullptr);
-	State.hEditor = ::CreateWindowExW(WS_EX_CLIENTEDGE, MSFTEDIT_CLASS, L"",
-		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
-		0, 0, 1, 1, _hEditorHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_EDITOR), _hInstance, nullptr);
+	RECT EditorRect{ 0, 0, 1, 1 };
+	State.hEditor = State.Editor.Create(_hEditorHost, EditorRect, nullptr,
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL, WS_EX_CLIENTEDGE,
+		static_cast<UINT>(IDC_DOCUMENT_EDITOR));
+	// 정리한 페이지를 다시 열 때도 걸리도록 Init 마다 건다.
+	State.Editor.SetContentChangedHandler([&State](const S_TEXT_CHANGE& _Change)
+		{ State.synchronize_editor(_Change); });
 	// 카드 목록 소유 tooltips 창 - 스트립 3개는 서브클래스 자동 표시, 카드 목록은 트래킹
 	// 형이다(spec §3.2.7~8, decision H-4: 진짜 shower/hider 를 이 Init 이 직접 건다).
 	State.hTooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr,
 		TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, _hListHost, nullptr, _hInstance, nullptr);
 	if (!State.hSortCombo || !State.hSourceFilter || !State.hTrashButton ||
 		!State.hHistory || !State.hFind || !State.hReplace || !State.hEditor ||
-		!::SetWindowSubclass(State.hEditor, &S_STATE::EditorSubclass, 1,
-			reinterpret_cast<DWORD_PTR>(&State)) ||
 		// hListHost 는 CMain 이 만든 장수 pane 이다 - 이 컨트롤들의 WM_COMMAND 를 가로챌
-		// 서브클래스는 페이지가 직접 건다(spec §3.1.5). id 2 다(EditorSubclass 가 hEditor
-		// 에 id 1 을 이미 쓴다). 재-Init 에서 다시 걸어도 무해하다(SetWindowSubclass 가
-		// 참조 데이터를 그 자리에서 갱신한다).
+		// 서브클래스는 페이지가 직접 건다(spec §3.1.5). 재-Init 에서 다시 걸어도 무해하다
+		// (SetWindowSubclass 가 참조 데이터를 그 자리에서 갱신한다).
 		!::SetWindowSubclass(State.hListHost, &S_STATE::ListHostSubclass, 2,
 			reinterpret_cast<DWORD_PTR>(&State)))
 	{
@@ -733,7 +708,11 @@ bool C_DOCUMENT_PAGE::Init(
 		if (!*Suppressed && eCard == storage::E_REPO_RESULT::Ok && !EditorCard.nDeletedAtUs)
 		{
 			if (!State.open_card(*UiState.sEditorCardId, true)) { this->Cleanup(); return(false); }
-			if (UiState.nEditorCursorQchar) { State.set_editor_text(State.editor_text(), *UiState.nEditorCursorQchar); }
+			if (UiState.nEditorCursorQchar)
+			{
+				State.Editor.SetCursorPosition(static_cast<std::size_t>(
+					(std::max<std::int64_t>)(0, *UiState.nEditorCursorQchar)));
+			}
 		}
 	}
 	this->Layout();
@@ -768,6 +747,7 @@ void C_DOCUMENT_PAGE::SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
 	d2d::C_D2D_BRUSH_CACHE* _pBrushCache, d2d::C_D2D_TEXT* _pText)
 {
 	m_pState->CardList.AttachRenderServices(_pDevice, _pBrushCache, _pText);
+	m_pState->Editor.AttachRenderServices(_pDevice, _pBrushCache, _pText);
 }
 
 void C_DOCUMENT_PAGE::SetDisplaySettings(const S_CARD_LIST_DISPLAY& _Display)
@@ -781,8 +761,9 @@ bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 	if (_pMessage->message == WM_KEYDOWN && _pMessage->hwnd == m_pState->hEditor &&
 		_pMessage->wParam == VK_RETURN && (::GetKeyState(VK_CONTROL) & 0x8000))
 	{
-		::SendMessageW(m_pState->hEditor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\n"));
-		return(m_pState->synchronize_editor(domain::E_CAPTURE_OPERATION_SOURCE::Typing));
+		// 출처가 None 이라 빈 편집면에서는 카드를 만들지 않는다. 어떤 상태든 소비한다.
+		m_pState->Editor.InsertText(L"\n", E_TEXT_INPUT_SOURCE::None);
+		return(true);
 	}
 	// Esc/Alt+Left 는 여기서 처리하지 않는다 - 원본(main_window.py:855~860 back_action)이
 	// 창 수준 단축키라 액셀러레이터(IDM_BACK -> OnBack -> RequestLeave) 단일 경로가 정본이다.
@@ -893,6 +874,9 @@ bool C_DOCUMENT_PAGE::PersistState(const std::optional<std::pair<int, int>>& _Sp
 bool C_DOCUMENT_PAGE::Cleanup()
 {
 	if (!m_pState || m_pState->bCleaned) { return(true); }
+	// 정리 중의 편집 통지(조합 확정 등)가 놓이는 세션에 닿지 않게 먼저 뗀다. 지금까지의
+	// 변경은 이미 모두 반영돼 있어 Protect 는 현재 초안을 본다.
+	m_pState->Editor.SetContentChangedHandler({});
 	bool bOk = this->Protect();
 	if (m_pState->sDraftId)
 	{
@@ -902,9 +886,9 @@ bool C_DOCUMENT_PAGE::Cleanup()
 	}
 	// hListHost 는 페이지가 만들지도 부수지도 않는다(CMain 이 재활용하는 장수 pane 이다) -
 	// 서브클래스만 여기서 명시로 걷는다. 최종 Cleanup() 은 소멸자 안에서 도는데, 그 시점에
-	// 도 hListHost 는 보통 살아 있다(CMain 소유). WM_NCDESTROY 에 맡기면(EditorSubclass 의
-	// 방식) 페이지 객체가 죽은 뒤에도 pane 의 서브클래스 사슬에 죽은 &State 를 가리키는
-	// 항목이 남는다(spec §3.1.5, ratified departure).
+	// 도 hListHost 는 보통 살아 있다(CMain 소유). WM_NCDESTROY 에 맡기면 페이지 객체가
+	// 죽은 뒤에도 pane 의 서브클래스 사슬에 죽은 &State 를 가리키는 항목이 남는다
+	// (spec §3.1.5, ratified departure).
 	if (::IsWindow(m_pState->hListHost))
 	{
 		::RemoveWindowSubclass(m_pState->hListHost, &S_STATE::ListHostSubclass, 2);
@@ -918,7 +902,6 @@ bool C_DOCUMENT_PAGE::Cleanup()
 		if (::IsWindow(*pWindow)) { ::DestroyWindow(*pWindow); }
 		*pWindow = nullptr;
 	}
-	if (m_pState->hRichEdit) { ::FreeLibrary(m_pState->hRichEdit); m_pState->hRichEdit = nullptr; }
 	// 정리된 페이지가 창에 통지하면 이미 떼어진 자식 HWND 를 다시 읽게 된다.
 	m_pState->Notifier = {};
 	m_pState->bCleaned = true;
@@ -1219,6 +1202,7 @@ void C_DOCUMENT_PAGE::ShowFind(bool _bReplace)
 
 HWND C_DOCUMENT_PAGE::CardListHwnd() const noexcept { return(m_pState->CardList.m_hWnd); }
 C_CARD_LIST& C_DOCUMENT_PAGE::CardList() const noexcept { return(m_pState->CardList); }
+C_TEXT_EDITOR& C_DOCUMENT_PAGE::Editor() const noexcept { return(m_pState->Editor); }
 HWND C_DOCUMENT_PAGE::EditorHwnd() const noexcept { return(m_pState->hEditor); }
 HWND C_DOCUMENT_PAGE::FindHwnd() const noexcept { return(m_pState->hFind); }
 HWND C_DOCUMENT_PAGE::ReplaceHwnd() const noexcept { return(m_pState->hReplace); }

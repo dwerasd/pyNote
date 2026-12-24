@@ -56,6 +56,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="include\pynote\core\text\utf16_offset.h" />
+    <ClInclude Include="include\pynote\core\text\edit_buffer.h" />
     <ClInclude Include="include\pynote\core\domain\events.h" />
     <ClInclude Include="include\pynote\core\domain\models.h" />
     <ClInclude Include="include\pynote\core\domain\date_time_formatter.h" />
@@ -119,6 +120,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\text\utf16_offset.cpp" />
+    <ClCompile Include="src\text\edit_buffer.cpp" />
     <ClCompile Include="src\domain\events.cpp" />
     <ClCompile Include="src\domain\models.cpp" />
     <ClCompile Include="src\domain\date_time_formatter.cpp" />

@@ -85,9 +85,15 @@
 	<ClInclude Include="..\NoteEx\CImportDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CTextEditor.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="unit\utf16_offset_test.cpp">
+      <Filter>단위 시험</Filter>
+    </ClCompile>
+    <ClCompile Include="unit\w5_edit_buffer_test.cpp">
       <Filter>단위 시험</Filter>
     </ClCompile>
     <ClCompile Include="unit\database_test.cpp">
@@ -288,6 +294,9 @@
 	<ClCompile Include="..\NoteEx\CSearchDialog.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="..\NoteEx\CTextEditor.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
     <ClCompile Include="harness\src\win32_harness.cpp">
       <Filter>하네스</Filter>
     </ClCompile>
@@ -337,6 +346,9 @@
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w5_editor_surface_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">

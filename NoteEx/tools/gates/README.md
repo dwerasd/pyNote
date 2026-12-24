@@ -846,6 +846,22 @@ owner 세 갈래를 각각 지키는 것과 맞춘다).
 
 ---
 
+# 다중 창 수명주기 스모크 — `ActualPageChildWindows` 편집 창 클래스명 기대값 개정 (W5 S1, 2026-12-24)
+
+- 변경: `multiwindow_lifecycle_smoke.ps1` 의 `ActualPageChildWindows` 술어에서 편집 창(컨트롤 ID 2102)의
+  클래스명 기대값을 `RICHEDIT50W` → `NoteExEditor` 로 바꿨다(855행 토큰 1건). 나머지 36 술어와 이 술어의
+  의미(자식 2101~2106 실재·클래스·가시성)는 그대로다(37 술어 집합 불변).
+- 근거: W5 S1 이 W3 의 임시 RichEdit 을 자작 `CWindowImpl` 컨트롤 `C_TEXT_EDITOR`(등록 클래스 `NoteExEditor`,
+  `NoteEx/NoteEx/CTextEditor.h`)로 교체했다. 기대값 변경은 게이트 의미 변경이므로 사용자 확인을 거쳤다
+  (2026-12-24 08:21).
+- 메시지 호환: 자작 컨트롤이 `WM_CHAR`·`WM_PASTE`·`WM_GETTEXT`·`WM_GETTEXTLENGTH`·`EM_GETSEL`·`EM_SETSEL`·
+  `EM_REPLACESEL` 을 같은 메시지 번호와 반환 규약으로 구현하므로 편집 창에 메시지를 보내는 나머지 술어는
+  개정하지 않는다. `WM_GETTEXT` 의 줄 구분은 CR 이 아니라 LF 이며, 스모크는 읽은 본문을 LF 로 접어 비교한다.
+- 실패는 무슨 뜻인가: `ActualPageChildWindows=False` 이고 다른 술어가 True 면 편집 창의 클래스 등록이나 페이지의
+  컨트롤 생성(ID 2102·가시)이 깨진 것이다. 본문·커서 술어만 False 면 위 메시지 구현의 회귀다.
+
+---
+
 # 시험 이식 대장 게이트 (check_test_port_register.py)
 
 `check_test_port_register.py` 는 시험 이식 대장의 **행 집합을 동결 manifest 에 묶는다.** baseline 블록은

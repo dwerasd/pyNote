@@ -42,6 +42,9 @@
 	<ClInclude Include="CSearchDialog.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>
+	<ClInclude Include="CTextEditor.h">
+	  <Filter>헤더 파일</Filter>
+	</ClInclude>
 	<ClInclude Include="CWindowLayout.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>
@@ -78,6 +81,9 @@
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
 	<ClCompile Include="CSearchDialog.cpp">
+	  <Filter>소스 파일</Filter>
+	</ClCompile>
+	<ClCompile Include="CTextEditor.cpp">
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
     <ClCompile Include="CMain.cpp">

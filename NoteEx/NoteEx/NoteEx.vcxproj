@@ -260,6 +260,7 @@
     <ClInclude Include="CDocumentPage.h" />
     <ClInclude Include="CMain.h" />
 	<ClInclude Include="CSearchDialog.h" />
+	<ClInclude Include="CTextEditor.h" />
 	<ClInclude Include="CWindowLayout.h" />
     <ClInclude Include="..\platform\include\pynote\platform\win32_device_settings.h" />
     <ClInclude Include="..\platform\include\pynote\platform\win32_file_binding_support.h" />
@@ -278,6 +279,7 @@
     <ClCompile Include="CDocumentPage.cpp" />
     <ClCompile Include="CMain.cpp" />
 	<ClCompile Include="CSearchDialog.cpp" />
+	<ClCompile Include="CTextEditor.cpp" />
 	<ClCompile Include="CWindowLayout.cpp" />
     <ClCompile Include="WinMain.cpp" />
     <ClCompile Include="..\platform\src\win32_device_settings.cpp" />

@@ -852,7 +852,7 @@ try {
         [NoteExWindowProbe]::ClassNameOf($status) -eq 'msctls_statusbar32' -and
         [NoteExWindowProbe]::ClassNameOf($cardList) -eq 'NoteExCardList' -and
         [NoteExWindowProbe]::ClassNameOf($historyList) -eq 'ListBox' -and
-        [NoteExWindowProbe]::ClassNameOf($editor) -eq 'RICHEDIT50W' -and
+        [NoteExWindowProbe]::ClassNameOf($editor) -eq 'NoteExEditor' -and
         [NoteExWindowProbe]::IsWindowVisible($status) -and
         [NoteExWindowProbe]::IsWindowVisible($cardList) -and
         [NoteExWindowProbe]::IsWindowVisible($editor) -and

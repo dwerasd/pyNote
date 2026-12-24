@@ -538,7 +538,22 @@ LRESULT C_MAIN::OnActivate(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 				m_pApplication->Settings(), m_hRuntimeMenu, m_DocumentPage);
 		}
 	}
+	if (LOWORD(_wParam) == WA_INACTIVE)
+	{
+		const HWND hFocus = ::GetFocus();
+		if (hFocus && ::IsChild(this->m_hWnd, hFocus)) { m_hLastFocus = hFocus; }
+	}
 	_bHandled = FALSE;
+	return(0);
+}
+
+LRESULT C_MAIN::OnSetFocus(UINT, WPARAM, LPARAM, BOOL&)
+{
+	// 활성화의 기본 처리는 프레임에 포커스를 준다. 원본(Qt)처럼 마지막 위젯으로 돌려준다.
+	const bool bLast = m_hLastFocus && ::IsChild(this->m_hWnd, m_hLastFocus)
+		&& ::IsWindowVisible(m_hLastFocus) && ::IsWindowEnabled(m_hLastFocus);
+	const HWND hTarget = bLast ? m_hLastFocus : m_DocumentPage.EditorHwnd();
+	if (hTarget) { ::SetFocus(hTarget); }
 	return(0);
 }
 

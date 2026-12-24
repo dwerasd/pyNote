@@ -71,6 +71,8 @@ private:
 	C_DOCUMENT_PAGE m_DocumentPage;
 	C_DOCUMENT_LIST_SHELL m_DocumentListShell;
 	HWND m_hStatus{ nullptr };
+	// 비활성화 직전에 포커스를 가졌던 자식.
+	HWND m_hLastFocus{ nullptr };
 	HMENU m_hRuntimeMenu{ nullptr };
 	pynote::shell::SUBSCRIPTION_TOKEN m_ChangeSubscription{ 0 };
 	// 원본 _publishing_page_content_change(main_window.py:1110~1114) 의 재진입 가드다.
@@ -127,6 +129,7 @@ public:
 		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 		MESSAGE_HANDLER(WM_NCDESTROY, OnNcDestroy)
 		MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)
+		MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
 		MESSAGE_HANDLER(WM_SIZE, OnSize)
 		MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
@@ -153,6 +156,7 @@ public:
 	LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled);
 	LRESULT OnNcDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled);
 	LRESULT OnActivate(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled);
+	LRESULT OnSetFocus(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&) { return(1); }
 	LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL& _bHandled);
 	LRESULT OnDpiChanged(UINT, WPARAM _wParam, LPARAM _lParam, BOOL& _bHandled);

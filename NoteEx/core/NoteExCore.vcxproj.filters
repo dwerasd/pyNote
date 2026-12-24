@@ -44,6 +44,9 @@
     <ClInclude Include="include\pynote\core\application\document_service.h">
       <Filter>응용</Filter>
     </ClInclude>
+    <ClInclude Include="include\pynote\core\text\edit_buffer.h">
+      <Filter>텍스트</Filter>
+    </ClInclude>
     <ClInclude Include="include\pynote\core\domain\events.h">
       <Filter>도메인</Filter>
     </ClInclude>
@@ -196,6 +199,9 @@
     </ClCompile>
     <ClCompile Include="src\application\document_service.cpp">
       <Filter>응용</Filter>
+    </ClCompile>
+    <ClCompile Include="src\text\edit_buffer.cpp">
+      <Filter>텍스트</Filter>
     </ClCompile>
     <ClCompile Include="src\domain\events.cpp">
       <Filter>도메인</Filter>

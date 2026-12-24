@@ -34,6 +34,7 @@ namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 // 카드 목록 컨트롤(CCardList.h). 헤더에서 전역 선언만 하면 ATL/WTL·D2DWrapp 헤더가
 // 이 파일을 읽는 모든 TU 로 번지지 않는다(W3 시험 TU 의 CreateEvent 순서 계약 보호).
 class C_CARD_LIST;
+class C_TEXT_EDITOR;
 struct S_CARD_LIST_DISPLAY;
 namespace d2d { class C_D2D_DEVICE; class C_D2D_BRUSH_CACHE; class C_D2D_TEXT; }
 
@@ -116,6 +117,7 @@ public:
 	HWND CardListHwnd() const noexcept;
 	// 컨트롤 자체 API(스크롤 오프셋·프레임 관측)에 닿는 자리다.
 	C_CARD_LIST& CardList() const noexcept;
+	C_TEXT_EDITOR& Editor() const noexcept;
 	HWND EditorHwnd() const noexcept;
 	HWND FindHwnd() const noexcept;
 	HWND ReplaceHwnd() const noexcept;
