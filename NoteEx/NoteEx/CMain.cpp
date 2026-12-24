@@ -369,7 +369,7 @@ void C_MAIN::protect_on_deactivate_()
 	if (m_DraftNotice && !m_DraftNotice->bFailed) { m_DraftNotice.reset(); }
 	try
 	{
-		if (!m_DocumentPage.Protect())
+		if (!this->Protect())
 		{
 			DBGPRINT(L"창 전환 전 recovery draft를 보호하지 못했습니다: document=%s",
 				m_sDocumentId ? wide(*m_sDocumentId).c_str() : L"");
@@ -524,7 +524,7 @@ bool C_MAIN::OpenCard(const std::string& _sCardId)
 
 bool C_MAIN::ApproveDocumentLeave()
 {
-	return(m_DocumentPage.Protect() &&
+	return(this->Protect() &&
 		this->RequestLeave() != pynote::core::application::E_LEAVE_RESULT::Denied);
 }
 
@@ -558,7 +558,17 @@ bool C_MAIN::Init(
 
 bool C_MAIN::Protect()
 {
-	return(m_DocumentPage.Protect());
+	const bool bProtected = m_DocumentPage.Protect();
+	if (!bProtected)
+	{
+		// 원본 protect_now: 조합 중 거부는 "저장 실패" 상태를 세운다(card_editor.py:559~565). 상자는 없다.
+		if (const auto sDraftId = m_DocumentPage.ComposingDraftId())
+		{
+			m_DraftNotice = S_DRAFT_NOTICE{ *sDraftId, L"저장 실패 — 한글 IME 조합을 확정한 뒤 다시 시도", true };
+			this->refresh_save_state_();
+		}
+	}
+	return(bProtected);
 }
 
 pynote::core::application::E_LEAVE_RESULT C_MAIN::RequestLeave()

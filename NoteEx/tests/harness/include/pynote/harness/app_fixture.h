@@ -126,6 +126,8 @@ namespace pynote::harness
 		C_DOCUMENT_PAGE::E_LEAVE_CHOICE LeaveChoice{ C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel };
 		int nLeaveAsks{ 0 };
 		int nAboutShown{ 0 };
+		// 이탈 질문이 뜬 자리에서 불린다(답하기 전).
+		std::function<void()> OnAskLeave;
 
 	private:
 		S_APPLICATION_SERVICES services_();

@@ -242,7 +242,12 @@ namespace pynote::harness
 			if (OnBringToFront) { OnBringToFront(_hWindow); }
 			Fronted.push_back(_hWindow);
 		};
-		Services.AskLeave = [this](HWND) { ++nLeaveAsks; return(LeaveChoice); };
+		Services.AskLeave = [this](HWND)
+		{
+			++nLeaveAsks;
+			if (OnAskLeave) { OnAskLeave(); }
+			return(LeaveChoice);
+		};
 		Services.AskDragDelete = [](HWND) { return(C_DOCUMENT_PAGE::E_DRAG_DELETE_CHOICE::Cancel); };
 		Services.TrackContextMenu = [](HMENU, POINT) { return(0U); };
 		Services.RunDrag = [](IDataObject*, IDropSource*, DWORD, DWORD* _pEffect)

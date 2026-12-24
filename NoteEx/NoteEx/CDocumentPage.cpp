@@ -1534,3 +1534,8 @@ bool C_DOCUMENT_PAGE::HasSaveFailed() const noexcept
 {
 	return(m_pState && m_pState->bCardSaveFailed);
 }
+std::optional<std::string> C_DOCUMENT_PAGE::ComposingDraftId() const
+{
+	if (!m_pState || !m_pState->composing_()) { return(std::nullopt); }
+	return(m_pState->sDraftId);
+}

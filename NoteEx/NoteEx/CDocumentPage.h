@@ -159,6 +159,8 @@ public:
 	bool HasDirtySession() const;
 	// 원본 CardEditor._card_save_failed(:139) 의 latch 다 - 저장 성공까지 남는다.
 	bool HasSaveFailed() const noexcept;
+	// 조합 중인 연결 초안 ID(원본 protect_now 의 조합 거부가 상태를 세우는 대상). 없으면 nullopt.
+	std::optional<std::string> ComposingDraftId() const;
 	const std::string& DocumentId() const noexcept { return m_sDocumentId; }
 
 private:

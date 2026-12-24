@@ -539,7 +539,7 @@ TEST_CASE("PLAN-W5-0007 back button without a session is left to default handlin
 }
 
 // 대응 원본: tests/ui/test_card_editor.py::test_back_button_on_dirty_editor_runs_leave_gate
-TEST_CASE("W5 gesture back button on a dirty editor runs the leave gate",
+TEST_CASE("PLAN-W6-0029 W5 gesture back button on a dirty editor runs the leave gate",
 	"[W5-gesture][WTL-CAP-FI-097]")
 {
 	C_GESTURE_PAGE Fixture;
