@@ -99,6 +99,43 @@ namespace
 	private:
 		app::I_DRAFT_STORE& inner_;
 	};
+
+	// 실제 Win32 파일 연산 위에 쓰기 실패만 끼워 넣는다. 실패 전에 절반을 써서 디스크가 가득 찬
+	// 모양을 만든다.
+	class FaultyFiles final : public app::I_BINDING_FILE_SYSTEM
+	{
+	public:
+		bool ReadAllBytes(const std::string& _sPath, std::vector<std::uint8_t>* _pBytes,
+			bool* _pFound) const override { return inner_.ReadAllBytes(_sPath, _pBytes, _pFound); }
+		bool Stat(const std::string& _sPath, std::int64_t* _pnSize, std::int64_t* _pnMtimeNs) const override
+			{ return inner_.Stat(_sPath, _pnSize, _pnMtimeNs); }
+		bool CreateUniqueTemporaryPathFor(const std::string& _sTargetPath, std::string* _psPath) override
+			{ return inner_.CreateUniqueTemporaryPathFor(_sTargetPath, _psPath); }
+		bool WriteAllBytes(const std::string& _sPath, std::span<const std::uint8_t> _Bytes) override
+		{
+			if (!failWrite) { return inner_.WriteAllBytes(_sPath, _Bytes); }
+			(void)inner_.WriteAllBytes(_sPath, _Bytes.first(_Bytes.size() / 2));
+			return false;
+		}
+		bool Replace(const std::string& _sFrom, const std::string& _sTo) override
+			{ return inner_.Replace(_sFrom, _sTo); }
+		bool Remove(const std::string& _sPath) override { return inner_.Remove(_sPath); }
+		const std::string& LastError() const override { return inner_.LastError(); }
+
+		bool failWrite{ false };
+
+	private:
+		pynote::platform::C_WIN32_BINDING_FILE_SYSTEM inner_;
+	};
+
+	std::vector<std::string> FileNames(const std::filesystem::path& _Directory)
+	{
+		std::vector<std::string> names;
+		for (const auto& entry : std::filesystem::directory_iterator(_Directory)) {
+			names.push_back(entry.path().filename().string());
+		}
+		return names;
+	}
 }
 
 // 대응 원본: tests/unit/test_draft_coordinator.py::test_build_recovery_plans_preserves_order_and_opened_nonfirst_candidate
@@ -826,4 +863,194 @@ TEST_CASE("WTL-CAP-TI-010", "[WTL-CAP-TI-010][w6][application]")
 	REQUIRE(stored);
 	REQUIRE(stored->nCursorPositionQchar == 1);
 	REQUIRE(writes == 2);
+}
+
+// 대응 원본: 없음. 원본 write_emergency_copy 는 제자리에 덮어쓰고 W2 Z4 계약 3·5절이 원자적 교체를
+// 요구한다. pytest node ID 는 존재하지 않는다.
+TEST_CASE("비상 사본의 두 번째 쓰기가 실패해도 첫 사본이 남고 임시 파일이 없다", "[w6][application][CAP-PD-024]")
+{
+	dt::TempDirectory temporary;
+	const auto directory = temporary.Path() / "recovery";
+	const auto file = directory / "draft-atomic.json";
+	FaultyFiles files;
+	const auto writer = app::MakeFileDraftEmergencyWriter(directory, files);
+	app::S_DRAFT_EMERGENCY_PAYLOAD payload{ "draft-atomic", "document-1", std::nullopt, std::nullopt,
+		"first", 5, 1 };
+	REQUIRE(writer(payload));
+	const auto first = dt::ReadFile(file);
+	payload.sDraftText = std::string(4096, 'b');
+
+	SECTION("임시 파일 쓰기 실패")
+	{
+		files.failWrite = true;
+		REQUIRE_FALSE(writer(payload));
+		REQUIRE(dt::ReadFile(file) == first);
+		REQUIRE(FileNames(directory) == std::vector<std::string>{ "draft-atomic.json" });
+	}
+
+	SECTION("교체 실패")
+	{
+		// 삭제 공유 없이 연 핸들이 있으면 교체가 실패한다.
+		const HANDLE hHeld = ::CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		REQUIRE(hHeld != INVALID_HANDLE_VALUE);
+		const bool written = writer(payload);
+		::CloseHandle(hHeld);
+		REQUIRE_FALSE(written);
+		REQUIRE(dt::ReadFile(file) == first);
+		REQUIRE(FileNames(directory) == std::vector<std::string>{ "draft-atomic.json" });
+	}
+
+	SECTION("성공한 재시도는 새 내용으로 교체한다")
+	{
+		REQUIRE(writer(payload));
+		REQUIRE(dt::ReadFile(file).find(payload.sDraftText) != std::string::npos);
+		REQUIRE(FileNames(directory) == std::vector<std::string>{ "draft-atomic.json" });
+	}
+}
+
+// 대응 원본: src/pynote/application/draft_coordinator.py 의 protect_now. Qt 신호는 수신자 예외를 emit
+// 밖으로 내보내지 않는다. 대응 시험 없음 - pytest node ID 는 존재하지 않는다.
+TEST_CASE("보호·실패 통지 수신자의 예외는 결과를 바꾸지 않고 낡은 대기 snapshot 을 남기지 않는다", "[w6][application]")
+{
+	dt::Store store;
+	const auto card = Card(store);
+	const std::string id = "draft-throwing";
+	app::C_DRAFT_COORDINATOR* pCoordinator = nullptr;
+	int calls = 0;
+	std::vector<dt::LogLine> lines;
+	dt::Options options;
+	options.ids = dt::FixedId(id);
+	// 첫 통지에서 새 snapshot 을 대기시킨 뒤 매번 던진다.
+	const auto queueThenThrow = [&] {
+		if (++calls == 1) {
+			pCoordinator->UpdateSession(id, "queued", 6);
+			(void)pCoordinator->ProtectNow(id);
+		}
+		throw std::runtime_error("sink");
+	};
+	app::S_DRAFT_OPERATION_RESULT result;
+
+	SECTION("보호 통지")
+	{
+		options.protectedSink = [&](const app::S_DRAFT_PROTECTED_EVENT&) { queueThenThrow(); };
+		auto coordinator = dt::MakeCoordinator(store.drafts, options);
+		pCoordinator = coordinator.get();
+		coordinator->SetLogSink(Collect(lines));
+		REQUIRE(coordinator->OpenCard(card).Session);
+		coordinator->UpdateSession(id, "older", 5);
+
+		REQUIRE_NOTHROW(result = coordinator->ProtectNow(id));
+
+		REQUIRE(result.eOutcome == app::E_DRAFT_OUTCOME::Ok);
+		REQUIRE(calls == 2);
+		REQUIRE(dt::StoredDraft(store.repositories, id)->sDraftText == "queued");
+		coordinator->UpdateSession(id, "newest", 6);
+		REQUIRE_NOTHROW(result = coordinator->ProtectNow(id));
+		REQUIRE(dt::StoredDraft(store.repositories, id)->sDraftText == "newest");
+		REQUIRE(calls == 3);
+		REQUIRE(Contains(lines, Utf8(u8"초안 보호 통지 수신자가 예외"), app::E_DRAFT_LOG_LEVEL::Error));
+	}
+
+	SECTION("실패 통지")
+	{
+		options.failed = [&](const app::S_DRAFT_FAILED_EVENT&) { queueThenThrow(); };
+		auto coordinator = dt::MakeCoordinator(store.drafts, options);
+		pCoordinator = coordinator.get();
+		coordinator->SetLogSink(Collect(lines));
+		REQUIRE(coordinator->OpenCard(card).Session);
+		coordinator->UpdateSession(id, "older", 5);
+		dt::Sql(store.database, u8"CREATE TRIGGER fail_draft_insert BEFORE INSERT ON drafts "
+			u8"BEGIN SELECT RAISE(ABORT, 'fail'); END");
+
+		REQUIRE_NOTHROW(result = coordinator->ProtectNow(id));
+
+		REQUIRE(result.eOutcome == app::E_DRAFT_OUTCOME::StorageFailure);
+		REQUIRE(result.eStorageResult != storage::E_REPO_RESULT::Ok);
+		REQUIRE(calls == 1);
+		REQUIRE(Contains(lines, Utf8(u8"초안 저장 실패 통지 수신자가 예외"), app::E_DRAFT_LOG_LEVEL::Error));
+		dt::Sql(store.database, u8"DROP TRIGGER fail_draft_insert");
+		coordinator->UpdateSession(id, "newest", 6);
+		REQUIRE(coordinator->ProtectNow(id).eOutcome == app::E_DRAFT_OUTCOME::Ok);
+		REQUIRE(dt::StoredDraft(store.repositories, id)->sDraftText == "newest");
+	}
+}
+
+// 대응 원본: 없음. 원본의 ID 는 불변 문자열이라 이 경우가 없다. pytest node ID 는 존재하지 않는다.
+TEST_CASE("통지 수신자가 호출자의 ID 문자열을 바꿔도 다른 세션을 건드리지 않는다", "[w6][application]")
+{
+	dt::Store store;
+	const auto card = Card(store);
+	dt::VirtualTimers timers;
+	std::int64_t age = 0;
+	std::string current = "draft-1";
+	app::C_DRAFT_COORDINATOR* pCoordinator = nullptr;
+	dt::Options options;
+	options.idleMs = 100;
+	options.age = [&] { return age; };
+	options.scheduler = timers.Sink();
+	// 페이지의 해제 경로처럼 세션을 풀고 자기 ID 자리에 다른 세션의 ID 를 담는다.
+	options.protectedSink = [&](const app::S_DRAFT_PROTECTED_EVENT&) {
+		(void)pCoordinator->ReleaseSession(current);
+		current = "draft-2";
+	};
+	auto coordinator = dt::MakeCoordinator(store.drafts, options);
+	pCoordinator = coordinator.get();
+	REQUIRE(coordinator->OpenCard(card).Session->sDraftId == "draft-1");
+	REQUIRE(coordinator->OpenNew(card.sDocumentId).Session->sDraftId == "draft-2");
+	coordinator->UpdateSession(current, "first", 5);
+	age = 100000;
+
+	const auto result = coordinator->UpdateSession(current, "second", 6);
+
+	REQUIRE(result.eOutcome == app::E_DRAFT_OUTCOME::Ok);
+	REQUIRE_FALSE(result.Session);
+	REQUIRE_FALSE(timers.IsActive("draft-2"));
+	REQUIRE_FALSE(coordinator->Session("draft-1"));
+}
+
+// 대응 원본: src/pynote/infrastructure/database.py 의 transaction(중첩 거절 문구). 대응 시험 없음 -
+// pytest node ID 는 존재하지 않는다.
+TEST_CASE("트랜잭션이 시작되지 않은 초안 쓰기 실패는 앞선 오류가 아니라 그 사유를 통지한다", "[w6][application]")
+{
+	dt::Store store;
+	const auto card = Card(store);
+	const std::string id = "draft-begin";
+	std::vector<std::string> messages;
+	dt::Options options;
+	options.ids = dt::FixedId(id);
+	options.failed = [&](const app::S_DRAFT_FAILED_EVENT& _Event) { messages.push_back(_Event.sMessage); };
+	auto coordinator = dt::MakeCoordinator(store.drafts, options);
+	REQUIRE(coordinator->OpenCard(card).Session);
+	coordinator->UpdateSession(id, "text", 4);
+	REQUIRE_FALSE(store.database.Execute("SELECT * FROM no_such_table"));
+
+	SECTION("중첩 트랜잭션")
+	{
+		dt::Sql(store.database, u8"BEGIN");
+		// BEGIN 은 LastError 를 지우지 않는다 - 무관한 오류가 남아 있는 상태다.
+		REQUIRE(store.database.LastError().find("no_such_table") != std::string::npos);
+		REQUIRE(coordinator->ProtectNow(id).eOutcome == app::E_DRAFT_OUTCOME::StorageFailure);
+		dt::Sql(store.database, u8"ROLLBACK");
+		REQUIRE(messages == std::vector<std::string>{ Utf8(u8"중첩 트랜잭션은 지원하지 않습니다.") });
+	}
+
+	SECTION("닫힌 연결")
+	{
+		store.database.Close();
+		REQUIRE(coordinator->ProtectNow(id).eOutcome == app::E_DRAFT_OUTCOME::StorageFailure);
+		REQUIRE(messages == std::vector<std::string>{ Utf8(u8"연결이 열려 있지 않습니다.") });
+	}
+
+	SECTION("BEGIN 실패는 SQLite 문구를 유지한다")
+	{
+		storage::C_DATABASE other;
+		REQUIRE(other.Open(store.path().string()));
+		dt::Sql(other, u8"BEGIN IMMEDIATE");
+		dt::Sql(store.database, u8"PRAGMA busy_timeout=0");
+		REQUIRE(coordinator->ProtectNow(id).eOutcome == app::E_DRAFT_OUTCOME::StorageFailure);
+		dt::Sql(other, u8"ROLLBACK");
+		REQUIRE(messages.size() == 1);
+		REQUIRE(messages.front().find("locked") != std::string::npos);
+	}
 }

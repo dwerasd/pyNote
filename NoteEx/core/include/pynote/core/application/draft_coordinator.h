@@ -16,6 +16,8 @@
 
 namespace pynote::core::application
 {
+	class I_BINDING_FILE_SYSTEM;
+
 	enum class E_DRAFT_DISPOSITION { Recover, Discard, Later };
 	enum class E_DRAFT_OUTCOME { Ok, NoOp, NotFound, Invalid, Corrupt, StorageFailure };
 	enum class E_DRAFT_SCHEDULER_ACTION { Arm, Cancel };
@@ -152,9 +154,12 @@ namespace pynote::core::application
 	using DraftEmergencyWriter = std::function<bool(const S_DRAFT_EMERGENCY_PAYLOAD&)>;
 	using DraftLogSink = std::function<void(E_DRAFT_LOG_LEVEL, const std::string&)>;
 
-	// 원본 write_emergency_copy: <디렉터리>/<draft_id>.json 에 UTF-8 JSON 을 덮어쓴다. 디렉터리는
-	// 부모까지 만든다(원본 기본값은 데이터베이스 파일 옆 recovery - 결선부가 정한다).
-	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory);
+	// 원본 write_emergency_copy: <디렉터리>/<draft_id>.json 에 UTF-8 JSON 을 쓴다. 디렉터리는
+	// 부모까지 만든다(원본 기본값은 데이터베이스 파일 옆 recovery - 결선부가 정한다). 원본의 제자리
+	// 덮어쓰기와 달리 임시 파일에 쓰고 교체한다(W2 Z4 계약 3·5절) - 실패하면 앞선 사본이 남는다.
+	// _FileSystem 은 반환한 writer 보다 오래 살아야 한다.
+	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory,
+		I_BINDING_FILE_SYSTEM& _FileSystem);
 
 	class C_DRAFT_COORDINATOR
 	{

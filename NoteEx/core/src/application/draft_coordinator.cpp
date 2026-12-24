@@ -1,11 +1,12 @@
 ﻿#include "pynote/core/application/draft_coordinator.h"
 
+#include "pynote/core/application/file_binding_service.h"
 #include "pynote/core/storage/database.h"
 #include "pynote/core/text/json_value.h"
 
 #include <algorithm>
 #include <format>
-#include <fstream>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <unordered_map>
@@ -24,9 +25,11 @@ namespace pynote::core::application
 
 	std::string C_REPOSITORY_DRAFT_STORE::LastError() const { return m_Database.LastError(); }
 
-	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory)
+	DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory,
+		I_BINDING_FILE_SYSTEM& _FileSystem)
 	{
-		return [Directory = std::move(_Directory)](const S_DRAFT_EMERGENCY_PAYLOAD& _Payload) -> bool {
+		return [Directory = std::move(_Directory), pFileSystem = &_FileSystem](
+			const S_DRAFT_EMERGENCY_PAYLOAD& _Payload) -> bool {
 			std::error_code error;
 			std::filesystem::create_directories(Directory, error);
 			if (error) { return false; }
@@ -46,12 +49,22 @@ namespace pynote::core::application
 			const std::string body = text::JsonDump(root, text::E_JSON_STYLE::Compact);
 
 			const std::string name = _Payload.sDraftId + ".json";
-			std::ofstream file(Directory / std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str())),
-				std::ios::binary | std::ios::trunc);
-			if (!file) { return false; }
-			file.write(body.data(), static_cast<std::streamsize>(body.size()));
-			file.close();
-			return !file.fail();
+			const std::u8string targetPath =
+				(Directory / std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))).u8string();
+			const std::string target(targetPath.begin(), targetPath.end());
+			// 대상을 직접 비우면 디스크가 가득 찬 재시도가 앞선 사본까지 지운다 - 같은 폴더의 임시
+			// 파일에 다 쓴 뒤에만 교체한다.
+			// CEILING: 디스크 플러시(FlushFileBuffers)는 하지 않는다 - 전원 단절까지 막으려면
+			// platform 의 WriteAllBytes 에 플러시를 더한다.
+			std::string temporary;
+			if (!pFileSystem->CreateUniqueTemporaryPathFor(target, &temporary)) { return false; }
+			const std::span<const std::uint8_t> bytes(
+				reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+			if (pFileSystem->WriteAllBytes(temporary, bytes) && pFileSystem->Replace(temporary, target)) {
+				return true;
+			}
+			pFileSystem->Remove(temporary);
+			return false;
 		};
 	}
 
@@ -76,8 +89,17 @@ namespace pynote::core::application
 
 	storage::E_REPO_RESULT C_REPOSITORY_DRAFT_STORE::UpsertDraft(const domain::S_DRAFT& _Draft)
 	{
+		// 이 문구가 실패 통지에 실린다. 연결이 닫혔거나 중첩이면 C_TRANSACTION 이 사유를 남기지
+		// 않으므로 앞선 무관한 오류를 먼저 비운다(BEGIN 실패면 SQLite 문구가 남는다).
+		m_Database.SetLastError({});
 		storage::C_TRANSACTION transaction(m_Database);
-		if (!transaction.IsActive()) { return storage::E_REPO_RESULT::Failed; }
+		if (!transaction.IsActive()) {
+			if (m_Database.LastError().empty()) {
+				m_Database.SetLastError(u8_message(m_Database.IsOpen()
+					? u8"중첩 트랜잭션은 지원하지 않습니다." : u8"연결이 열려 있지 않습니다."));
+			}
+			return storage::E_REPO_RESULT::Failed;
+		}
 		domain::S_DRAFT existing;
 		const auto found = m_Repositories.GetDraft(_Draft.sId, &existing);
 		storage::E_REPO_RESULT result = storage::E_REPO_RESULT::Failed;
@@ -305,9 +327,11 @@ namespace pynote::core::application
 		const auto now = m_AgeClockUs();
 		if (!state.nAgeCheckpointUs) { state.nAgeCheckpointUs = now; }
 		else if (now - *state.nAgeCheckpointUs >= m_nIdleMs * 1000) {
-			(void)this->safe_protect_(_sDraftId);
+			// 통지 수신자가 호출자의 ID 문자열을 지우거나 바꿀 수 있어 통지 전에 복사한다.
+			const std::string draftId = _sDraftId;
+			(void)this->safe_protect_(draftId);
 			// 보호 통지 수신자가 세션을 해제했으면 매달린 참조를 쓰지 않고 타이머도 걸지 않는다.
-			found = m_States.find(_sDraftId);
+			found = m_States.find(draftId);
 			if (found == m_States.end()) { return this->result_(E_DRAFT_OUTCOME::Ok); }
 		}
 		auto& current = found->second;
@@ -366,7 +390,16 @@ namespace pynote::core::application
 					u8_message(u8"비상 recovery 파일 저장에도 실패했습니다: ") + payload.sDraftId);
 			}
 		}
-		if (m_Failed) { m_Failed({ _State.Session.sDraftId, _eStorage, message }); }
+		if (m_Failed) {
+			// 원본 Qt 신호처럼 수신자 예외는 밖으로 내보내지 않는다. 수신자가 세션을 풀 수 있어
+			// _State 는 통지 뒤에 읽지 않는다.
+			const S_DRAFT_FAILED_EVENT event{ _State.Session.sDraftId, _eStorage, message };
+			try { m_Failed(event); }
+			catch (...) {
+				this->log_(E_DRAFT_LOG_LEVEL::Error,
+					u8_message(u8"초안 저장 실패 통지 수신자가 예외를 던졌습니다: ") + event.sDraftId);
+			}
+		}
 	}
 
 	S_DRAFT_OPERATION_RESULT C_DRAFT_COORDINATOR::write_snapshot_(S_STATE& _State,
@@ -397,7 +430,14 @@ namespace pynote::core::application
 		this->log_(E_DRAFT_LOG_LEVEL::Info, u8_message(u8"draft recovery 쓰기 지연: draft=") + draft.sId
 			+ " bytes=" + std::to_string(measurement.nTextBytes)
 			+ " elapsed_ms=" + std::format("{:.3f}", measurement.dElapsedMs));
-		if (m_Protected) { m_Protected({ draft.sId, draft.nUpdatedAtUs, measurement }); }
+		if (m_Protected) {
+			// 이미 커밋된 쓰기다 - 수신자 예외가 결과를 바꾸거나 대기 snapshot 을 남기면 안 된다.
+			try { m_Protected({ draft.sId, draft.nUpdatedAtUs, measurement }); }
+			catch (...) {
+				this->log_(E_DRAFT_LOG_LEVEL::Error,
+					u8_message(u8"초안 보호 통지 수신자가 예외를 던졌습니다: ") + draft.sId);
+			}
+		}
 		auto result = this->result_(E_DRAFT_OUTCOME::Ok);
 		result.Measurement = measurement;
 		return result;

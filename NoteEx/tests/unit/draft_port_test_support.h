@@ -11,6 +11,7 @@
 #include "pynote/core/storage/database.h"
 #include "pynote/core/storage/migration_runner.h"
 #include "pynote/core/storage/repositories.h"
+#include "pynote/platform/win32_file_binding_support.h"
 
 #include <sqlite3/sqlite3.h>
 
@@ -30,6 +31,16 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+
+namespace pynote::core::application
+{
+	// 초안·저장 시험이 쓰는 한 인자 모양 - 제품 writer 에 실제 Win32 파일 연산을 넣어 준다.
+	inline DraftEmergencyWriter MakeFileDraftEmergencyWriter(std::filesystem::path _Directory)
+	{
+		static pynote::platform::C_WIN32_BINDING_FILE_SYSTEM fileSystem;
+		return MakeFileDraftEmergencyWriter(std::move(_Directory), fileSystem);
+	}
+}
 
 namespace draft_port_test
 {
