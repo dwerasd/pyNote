@@ -371,6 +371,35 @@ TEST_CASE("PLAN-W3-0026 runtime menu accelerators and modeless search are wired"
 			[&](MSG*) { ++nPreTranslated; return(true); }, hAccelerator));
 		REQUIRE(nPreTranslated == 2);
 		REQUIRE(nCommands == 1);
+		// 앱 전체 단축키만 검색 창에서도 프레임으로 간다. 프레임이 꺼져 있으면(모달) 가지 않는다.
+		std::vector<WORD> Commands;
+		Frame.set_handler([&](UINT _uMessage, WPARAM _wParam, LPARAM, LRESULT& _nResult) {
+			if (_uMessage != WM_COMMAND) { return(false); }
+			Commands.push_back(LOWORD(_wParam));
+			_nResult = 0;
+			return(true);
+		});
+		BYTE Saved[256]{};
+		REQUIRE(::GetKeyboardState(Saved));
+		const auto Press = [&](WORD _wKey, bool _bControl) {
+			BYTE Keys[256]{};
+			Keys[VK_CONTROL] = Keys[VK_LCONTROL] = _bControl ? 0x80 : 0;
+			::SetKeyboardState(Keys);
+			MSG Key{ Search.QueryHwnd(), WM_KEYDOWN, _wKey, 1, 0, { 0, 0 } };
+			const bool bRouted = shell::RouteFrameMessage(&Key, Frame.hwnd(),
+				[&](MSG*) { ++nPreTranslated; return(true); }, hAccelerator);
+			::SetKeyboardState(Saved);
+			return(bRouted);
+		};
+		CHECK(Press('P', true));
+		CHECK(Press(VK_F11, false));
+		CHECK_FALSE(Press('S', true));
+		CHECK_FALSE(Press('P', false));
+		::EnableWindow(Frame.hwnd(), FALSE);
+		CHECK_FALSE(Press('P', true));
+		::EnableWindow(Frame.hwnd(), TRUE);
+		CHECK(Commands == std::vector<WORD>{ IDM_GLOBAL_SEARCH, IDM_FOCUS_MODE });
+		REQUIRE(nPreTranslated == 2);
 		Frame.set_handler({});
 	}
 	Search.Hide();

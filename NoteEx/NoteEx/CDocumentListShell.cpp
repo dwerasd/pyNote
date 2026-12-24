@@ -120,11 +120,43 @@ std::vector<ACCEL> pynote::shell::RuntimeAccelerators()
 	};
 }
 
+namespace
+{
+	// 원본의 ApplicationShortcut 묶음이다. 닫기(Esc, Alt+Left)는 뺀다 - 문서 목록과 검색 창에서는
+	// 그 창을 닫는 키다.
+	bool is_application_shortcut(const MSG& _Message)
+	{
+		if (_Message.message != WM_KEYDOWN && _Message.message != WM_SYSKEYDOWN) { return(false); }
+		const auto Down = [](int _nKey) { return((::GetKeyState(_nKey) & 0x8000) != 0); };
+		const BYTE nModifiers = static_cast<BYTE>(FVIRTKEY | (Down(VK_CONTROL) ? FCONTROL : 0) |
+			(Down(VK_SHIFT) ? FSHIFT : 0) | (Down(VK_MENU) ? FALT : 0));
+		for (const ACCEL& Entry : pynote::shell::RuntimeAccelerators())
+		{
+			if (Entry.key != _Message.wParam || Entry.fVirt != nModifiers) { continue; }
+			switch (Entry.cmd)
+			{
+			case IDM_NEW_WINDOW: case IDM_NEW_DOCUMENT: case IDM_DOCUMENT_LIST: case IDM_GLOBAL_SEARCH:
+			case IDM_IMPORT_TEXT: case IDM_EXPORT_TEXT: case IDM_CREATE_BACKUP: case IDM_RESTORE_BACKUP:
+			case IDM_CARD_LIST: case IDM_HISTORY: case IDM_FOCUS_MODE:
+				return(true);
+			default:
+				return(false);
+			}
+		}
+		return(false);
+	}
+}
+
 bool pynote::shell::RouteFrameMessage(MSG* _pMessage, HWND _hFrame,
 	const std::function<bool(MSG*)>& _PreTranslate, HACCEL _hAccelerator)
 {
 	if (!_pMessage || !::IsWindow(_hFrame)) { return(false); }
-	if (_pMessage->hwnd != _hFrame && !::IsChild(_hFrame, _pMessage->hwnd)) { return(false); }
+	if (_pMessage->hwnd != _hFrame && !::IsChild(_hFrame, _pMessage->hwnd))
+	{
+		// 문서 목록·검색 창에 포커스가 있을 때다. 모달 상자가 떠 있으면 프레임이 꺼져 있다.
+		return(_hAccelerator && ::IsWindowEnabled(_hFrame) && is_application_shortcut(*_pMessage) &&
+			::TranslateAcceleratorW(_hFrame, _hAccelerator, _pMessage) != FALSE);
+	}
 	if (_PreTranslate && _PreTranslate(_pMessage)) { return(true); }
 	return(_hAccelerator && ::TranslateAcceleratorW(_hFrame, _hAccelerator, _pMessage) != FALSE);
 }
