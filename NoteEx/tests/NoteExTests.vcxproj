@@ -88,6 +88,7 @@
 	<ClInclude Include="..\NoteEx\CCardList.h" />
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
+	<ClInclude Include="..\NoteEx\CImportDialog.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="unit\utf16_offset_test.cpp" />
@@ -182,6 +183,11 @@
       <!-- 상류 원본이라 경고를 손대지 않는다. -->
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
+	<ClCompile Include="..\NoteEx\CImportDialog.cpp" />
+	<ClCompile Include="unit\import_controller_test.cpp" />
+	<ClCompile Include="unit\import_history_search_port_test.cpp" />
+	<ClCompile Include="unit\drop_import_executor_test.cpp" />
+	<ClCompile Include="harness\src\import_dialog_test.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

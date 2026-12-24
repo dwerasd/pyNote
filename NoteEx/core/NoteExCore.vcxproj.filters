@@ -177,6 +177,9 @@
     <ClInclude Include="include\pynote\core\storage\migrations\v0010_card_file_bindings.h">
       <Filter>저장</Filter>
     </ClInclude>
+    <ClInclude Include="include\pynote\core\application\import_controller.h">
+      <Filter>응용</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\text\utf16_offset.cpp">
@@ -310,6 +313,9 @@
     </ClCompile>
     <ClCompile Include="src\storage\migrations\v0010_card_file_bindings.cpp">
       <Filter>저장</Filter>
+    </ClCompile>
+    <ClCompile Include="src\application\import_controller.cpp">
+      <Filter>응용</Filter>
     </ClCompile>
   </ItemGroup>
 </Project>

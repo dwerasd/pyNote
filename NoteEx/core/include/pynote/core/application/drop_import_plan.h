@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "pynote/core/application/import_pipeline.h"
 #include "pynote/core/domain/models.h"
@@ -18,7 +18,8 @@ namespace pynote::core::application
 	enum class E_DROP_PATH_KIND { LocalRegularFile, NonLocal, Directory, Missing, Other };
 	enum class E_DROP_IMPORT_FAILURE_KIND {
 		TooManyFiles, NonLocal, Directory, Missing, NotRegular,
-		ReadFailed, FileTooLarge, Blank, TotalTooLarge, CreateFailed
+		ReadFailed, FileTooLarge, Blank, TotalTooLarge, CreateFailed,
+		NoFiles
 	};
 	enum class E_DROP_IMPORT_POST_ACTION { None, ConnectOnlyCreated, RevealLastCreated };
 
@@ -73,6 +74,19 @@ namespace pynote::core::application
 		bool bLeaveGateAccepted{ false };
 		E_DROP_IMPORT_POST_ACTION ePostAction{ E_DROP_IMPORT_POST_ACTION::None };
 	};
+
+	struct S_DROP_IMPORT_REPORT
+	{
+		std::string sTitle;
+		std::string sMessage;
+	};
+
+	// 원본 _report_drop_errors 의 문구다. 읽기·구조 실패는 "판독 실패" 절, 생성 실패와 편집면
+	// 연결 실패(_ConnectionErrors, 원본 open_card 가 남긴 문구 그대로)는 "생성/연결 실패" 절이다.
+	// 셋이 모두 비면 값이 없다. ReadFailed·CreateFailed 만 sDetail 을 싣는다.
+	std::optional<S_DROP_IMPORT_REPORT> BuildDropImportReport(
+		const S_DROP_IMPORT_EXECUTION& _Execution,
+		const std::vector<std::string>& _ConnectionErrors = {});
 
 	using DropPathInspector = std::function<E_DROP_PATH_KIND(const S_DROP_IMPORT_CANDIDATE&)>;
 	using DropLeaveGate = std::function<bool(bool)>;

@@ -82,6 +82,9 @@
 	<ClInclude Include="..\NoteEx\CSearchDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CImportDialog.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="unit\utf16_offset_test.cpp">
@@ -339,5 +342,20 @@
     <ClCompile Include="..\third_party\catch2\catch_amalgamated.cpp">
       <Filter>third_party</Filter>
     </ClCompile>
+	<ClCompile Include="..\NoteEx\CImportDialog.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\import_controller_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\import_history_search_port_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\drop_import_executor_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\import_dialog_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
   </ItemGroup>
 </Project>

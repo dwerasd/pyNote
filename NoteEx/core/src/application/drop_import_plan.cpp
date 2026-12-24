@@ -1,4 +1,4 @@
-#include "pynote/core/application/drop_import_plan.h"
+﻿#include "pynote/core/application/drop_import_plan.h"
 
 #include <set>
 #include <stdexcept>
@@ -17,6 +17,78 @@ namespace pynote::core::application
 			default: return E_DROP_IMPORT_FAILURE_KIND::NotRegular;
 			}
 		}
+
+		std::string utf8(const char8_t* text)
+		{
+			return std::string(reinterpret_cast<const char*>(text));
+		}
+
+		// 원본 Path.name - 마지막 구분자 뒤 조각이다(끝 구분자는 버린다).
+		std::string file_name(const std::string& path)
+		{
+			const std::size_t end = path.find_last_not_of("\\/");
+			if (end == std::string::npos) { return {}; }
+			const std::size_t slash = path.find_last_of("\\/", end);
+			const std::size_t begin = slash == std::string::npos ? 0 : slash + 1;
+			return path.substr(begin, end - begin + 1);
+		}
+
+		std::string failure_line(const S_DROP_IMPORT_FAILURE& failure)
+		{
+			// 개수·빈 입력 거절은 파일에 귀속되지 않아 이름이 없다.
+			if (failure.eKind == E_DROP_IMPORT_FAILURE_KIND::TooManyFiles) {
+				return utf8(u8"한 번에 ") + std::to_string(MAX_DROP_IMPORT_CANDIDATES)
+					+ utf8(u8"개 파일까지만 드롭할 수 있습니다.");
+			}
+			if (failure.eKind == E_DROP_IMPORT_FAILURE_KIND::NoFiles) {
+				return utf8(u8"드롭된 파일이 없습니다.");
+			}
+			const std::string name = file_name(failure.sPath) + ": ";
+			switch (failure.eKind) {
+			case E_DROP_IMPORT_FAILURE_KIND::Missing:
+				return name + utf8(u8"파일이 존재하지 않습니다.");
+			case E_DROP_IMPORT_FAILURE_KIND::Directory:
+				return name + utf8(u8"디렉터리는 가져올 수 없습니다.");
+			case E_DROP_IMPORT_FAILURE_KIND::FileTooLarge:
+				return name + utf8(u8"파일당 4 MiB 상한을 초과했습니다.");
+			case E_DROP_IMPORT_FAILURE_KIND::TotalTooLarge:
+				return name + utf8(u8"드롭 전체 4 MiB 상한을 초과했습니다.");
+			case E_DROP_IMPORT_FAILURE_KIND::Blank:
+				return name + utf8(u8"가져올 비어 있지 않은 문단이 없습니다.");
+			case E_DROP_IMPORT_FAILURE_KIND::ReadFailed:
+			case E_DROP_IMPORT_FAILURE_KIND::CreateFailed:
+				return name + failure.sDetail;
+			default:
+				return name + utf8(u8"일반 파일이 아닙니다.");
+			}
+		}
+
+		std::string section(const char8_t* title, const std::vector<std::string>& lines)
+		{
+			std::string text = utf8(title);
+			for (const auto& line : lines) { text += "\n- " + line; }
+			return text;
+		}
+	}
+
+	std::optional<S_DROP_IMPORT_REPORT> BuildDropImportReport(
+		const S_DROP_IMPORT_EXECUTION& execution, const std::vector<std::string>& connectionErrors)
+	{
+		std::vector<std::string> read;
+		for (const auto& failure : execution.ReadFailures) { read.push_back(failure_line(failure)); }
+		std::vector<std::string> creation;
+		for (const auto& failure : execution.CreateFailures) { creation.push_back(failure_line(failure)); }
+		creation.insert(creation.end(), connectionErrors.begin(), connectionErrors.end());
+		if (read.empty() && creation.empty()) { return std::nullopt; }
+
+		S_DROP_IMPORT_REPORT report;
+		report.sTitle = utf8(u8"파일 드롭 실패");
+		if (!read.empty()) { report.sMessage = section(u8"판독 실패:", read); }
+		if (!creation.empty()) {
+			if (!report.sMessage.empty()) { report.sMessage += "\n\n"; }
+			report.sMessage += section(u8"생성/연결 실패:", creation);
+		}
+		return report;
 	}
 
 	C_DROP_IMPORT_COORDINATOR::C_DROP_IMPORT_COORDINATOR(const C_IMPORT_PIPELINE& pipeline,
@@ -34,6 +106,11 @@ namespace pynote::core::application
 	{
 		S_DROP_IMPORT_PLAN plan;
 		plan.Request = request;
+		if (request.Candidates.empty()) {
+			plan.ReadFailures.push_back({{}, E_DROP_IMPORT_FAILURE_KIND::NoFiles, "no-files"});
+			plan.bBatchFatal = true;
+			return plan;
+		}
 		if (request.Candidates.size() > MAX_DROP_IMPORT_CANDIDATES) {
 			plan.ReadFailures.push_back({{}, E_DROP_IMPORT_FAILURE_KIND::TooManyFiles, "too-many-files"});
 			plan.bBatchFatal = true;
