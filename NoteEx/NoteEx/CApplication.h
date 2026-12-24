@@ -7,6 +7,7 @@
 // 식별자를 잃는다(실측 C3861/C2039). 매크로가 repositories.h 의 CreateEvent 멤버 이름을
 // 바꾸지만 이 헤더를 읽는 TU 중 그 멤버를 부르는 것은 없다(종전 CApplication.cpp 와 같다).
 #include "CChangeBus.h"
+#include "CDocumentPage.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/file_binding_service.h"
 #include "pynote/core/application/import_pipeline.h"
@@ -47,16 +48,38 @@ namespace pynote::core::application
 }
 namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 
+class C_MAIN;
 class C_SEARCH_DIALOG;
+
+// 앱 객체가 프로세스 밖(모달 대화상자·전경 창·레지스트리)에 닿는 자리를 한곳에 모은 주입
+// 지점이다. 제품은 ProductionServices() 를 쓰고 시험은 자기 값을 만들어 준다. 비어 있는
+// 함수는 아무 일도 하지 않는다 - 시험이 하나를 빠뜨려도 진짜 대화상자가 열리지 않는다.
+struct S_APPLICATION_SERVICES
+{
+	// 장치 설정이 한 번 이관해 오는 레지스트리 뿌리(HKCU 아래). 비면 초기화가 실패한다.
+	std::wstring sSettingsRegistryRoot;
+	int nShowCommand{ SW_SHOWNORMAL };
+	// 안내 한 장. 마지막 인자는 MB_ICONWARNING 또는 MB_ICONERROR 다.
+	std::function<void(HWND _hParent, const std::wstring& _sTitle, const std::wstring& _sText,
+		UINT _nIcon)> ShowMessage;
+	std::function<void(HWND _hWindow)> BringToFront;
+	// 자동 저장이 실패한 뒤에만 묻는다. 비면 편집을 계속한다.
+	C_DOCUMENT_PAGE::LeavePrompt AskLeave;
+	// 이 항목만 예외다 - 비면 페이지의 기본 대화상자가 열리므로 시험은 반드시 채운다.
+	C_DOCUMENT_PAGE::DragDeletePrompt AskDragDelete;
+	std::function<UINT(HMENU, POINT)> TrackContextMenu;
+	std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> RunDrag;
+	std::function<void(HWND _hParent)> ShowAbout;
+};
+
+S_APPLICATION_SERVICES ProductionServices();
 
 // 기동 인자·두 번째 실행이 넘긴 경로를 여는 판정이다 - 원본 WindowManager.open_path
 // (app.py:660~684) + MainWindow.open_file_path(ui/main_window.py:1230~1253) +
 // DocumentPage.open_file(ui/document_page.py:315~360) 중 포팅 가능한 부분.
 //
-// 판정을 헤더에 두는 이유는 CChangeBus.h 머리 주석과 같다 - 시험 프로젝트는 CApplication.cpp
-// 를 컴파일할 수 없다(g_pConfig/g_pLog 정의가 WinMain.cpp 뿐이고 C_MAIN 은 완전 초기화된
-// CApplication 없이 서지 않는다). 저장소·카드 서비스·문단 파서·결속 파일 시스템은 시험도
-// 실물을 쓰고 대역은 창과 대화상자뿐이다.
+// 판정을 헤더에 두면 창 없이 시험할 수 있다. 저장소·카드 서비스·문단 파서·결속 파일
+// 시스템은 시험도 실물을 쓰고 대역은 창과 대화상자뿐이다.
 struct S_OPEN_PATH_SHELL
 {
 	// 원본 _report_path_open_failure(app.py:702~711)·_error_reporter 자리. 결선 기본값은 MessageBoxW 다.
@@ -224,7 +247,7 @@ public:
 		Failure,
 	};
 
-	CApplication();
+	explicit CApplication(S_APPLICATION_SERVICES _Services = ProductionServices());
 	~CApplication();
 
 	CApplication(const CApplication&) = delete;
@@ -235,7 +258,15 @@ public:
 	int Run();
 	void Shutdown();
 
-	bool CreateMainWindow();
+	const S_APPLICATION_SERVICES& Services() const noexcept;
+	// 원본 WindowManager.windows - 살아 있는 창을 생성 순서대로 돌려준다.
+	std::vector<C_MAIN*> Windows() const;
+	bool MaintenanceTimerActive() const noexcept;
+
+	// 원본 create_window(app.py:556~577). 지정 문서를 열 수 없으면 기본 채움으로 되돌린다.
+	bool CreateMainWindow(const std::optional<std::string>& _sInitialDocumentId = std::nullopt);
+	// 원본 _create_new_document(main_window.py:749~756) - 새 문서를 만들어 새 창에 연다.
+	bool CreateDocumentInNewWindow();
 	void RequestCloseWindow(pynote::core::application::WINDOW_TOKEN _Token);
 	void RequestApplicationQuit();
 	void NotifyWindowActivated(pynote::core::application::WINDOW_TOKEN _Token);
@@ -246,8 +277,21 @@ public:
 	// 원본 publish_document_change(app.py:672~675) 의 2 단이다 - 발행 뒤 문서 -> 창
 	// 소유 매핑을 다시 계산하고, 한 문서가 두 창에 열렸으면 false 다.
 	bool PublishDocumentChange(const std::string& _sDocumentId);
+	// 원본 open_document(app.py:579~594) - 다른 창이 연 문서면 그 창을 활성화하고 아니면
+	// 요청 창에서 제자리로 바꿔 연다.
 	bool OpenDocument(
 		pynote::core::application::WINDOW_TOKEN _Requesting, const std::string& _sDocumentId);
+	// 원본 open_document_in_new_window(app.py:596~620).
+	bool OpenDocumentInNewWindow(const std::string& _sDocumentId);
+	// 원본 open_search_result(app.py:622~643) - 문서를 소유한 창에서 카드까지 연다.
+	bool OpenSearchResult(
+		pynote::core::application::WINDOW_TOKEN _Requesting, const std::string& _sDocumentId,
+		const std::optional<std::string>& _sCardId);
+	// 원본 open_path(app.py:645~672).
+	bool OpenPath(const std::wstring& _sPath);
+	// 원본 destructive_preflight(app.py:749~755) - 문서를 바꾸거나 지우기 전에 그 문서를 연
+	// 창의 편집기가 이탈을 승인하는지 묻는다. 연 창이 없으면 승인이다.
+	bool DestructivePreflight(const std::string& _sDocumentId);
 	std::optional<std::string> DocumentTitle(const std::string& _sDocumentId);
 	// 외부 소멸로 비워진 창을 다시 채울 문서를 고른다(없으면 새로 만든다).
 	std::optional<std::string> ChooseRefillDocument(
@@ -255,6 +299,10 @@ public:
 	void StartAutomaticMaintenance();
 	bool RunAutomaticMaintenance();
 
+	// 창이 다른 문서로 바뀌었음을 소유 등록에 반영한다. 다른 창이 이미 소유했으면 거짓이다.
+	bool RebindWindowDocument(
+		pynote::core::application::WINDOW_TOKEN _Token,
+		const std::optional<std::string>& _sDocumentId);
 	bool PersistWindowState(
 		pynote::core::application::WINDOW_TOKEN _Token,
 		const std::string& _sWorkspaceId, const std::optional<std::string>& _sDocumentId);

@@ -82,6 +82,15 @@
 	<ClInclude Include="..\NoteEx\CSearchDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CApplication.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
+	<ClInclude Include="..\NoteEx\CMain.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
+	<ClInclude Include="harness\include\pynote\harness\app_fixture.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
 	<ClInclude Include="..\NoteEx\CHistoryView.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
@@ -353,6 +362,30 @@
 	</ClCompile>
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp">
 	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CApplication.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CMain.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\app_fixture.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\app_fixture_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w3_app_window_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w6_app_window_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\win32_single_instance_rows_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\window_lifecycle_rows_test.cpp">
+	  <Filter>단위 시험</Filter>
 	</ClCompile>
 	<ClCompile Include="..\NoteEx\CHistoryView.cpp">
 	  <Filter>하네스</Filter>

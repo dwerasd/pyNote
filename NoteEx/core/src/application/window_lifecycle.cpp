@@ -1,4 +1,4 @@
-#include "pynote/core/application/window_lifecycle.h"
+﻿#include "pynote/core/application/window_lifecycle.h"
 
 #include <algorithm>
 #include <utility>
@@ -35,6 +35,20 @@ namespace pynote::core::application
 		const auto* pWindow = this->find_(_Token);
 		if (!pWindow || pWindow->bOwnershipReleased) { return(false); }
 		m_ActiveWindow = _Token;
+		return(true);
+	}
+
+	bool C_WINDOW_REGISTRY::RebindDocument(
+		WINDOW_TOKEN _Token, std::optional<std::string> _sDocumentId)
+	{
+		auto* pWindow = this->find_(_Token);
+		if (!pWindow || pWindow->bOwnershipReleased) { return(false); }
+		if (_sDocumentId)
+		{
+			const auto Owner = this->DocumentOwner(*_sDocumentId);
+			if (Owner && *Owner != _Token) { return(false); }
+		}
+		pWindow->sDocumentId = std::move(_sDocumentId);
 		return(true);
 	}
 
@@ -187,15 +201,22 @@ namespace pynote::core::application
 		m_bShuttingDown = true;
 		m_bQuitInProgress = true;
 
+		// 원본 can_quit_application(app.py:714~722) - 한 창의 보호가 실패해도 나머지 창의
+		// 초안까지 모두 보호한 뒤에 종료를 거부한다.
+		bool bProtected = true;
 		for (const auto& Participant : _Participants)
 		{
 			if (Participant.Token == 0 || m_Closing.contains(Participant.Token) ||
 				m_Closed.contains(Participant.Token) || !this->protect_(Participant))
 			{
-				m_bQuitInProgress = false;
-				m_bShuttingDown = false;
-				return(false);
+				bProtected = false;
 			}
+		}
+		if (!bProtected)
+		{
+			m_bQuitInProgress = false;
+			m_bShuttingDown = false;
+			return(false);
 		}
 		for (const auto& Participant : _Participants)
 		{

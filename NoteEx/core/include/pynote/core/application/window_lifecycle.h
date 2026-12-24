@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <cstdint>
 #include <functional>
@@ -26,6 +26,8 @@ namespace pynote::core::application
 	public:
 		WINDOW_TOKEN Register(std::string _sWorkspaceId, std::optional<std::string> _sDocumentId);
 		bool Activate(WINDOW_TOKEN _Token);
+		// 살아 있는 창의 문서를 바꾼다. 다른 창이 소유한 문서면 등록을 건드리지 않고 거짓이다.
+		bool RebindDocument(WINDOW_TOKEN _Token, std::optional<std::string> _sDocumentId);
 		bool ReleaseOwnership(WINDOW_TOKEN _Token);
 		bool Retire(WINDOW_TOKEN _Token);
 

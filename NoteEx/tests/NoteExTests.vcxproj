@@ -88,6 +88,9 @@
 	<ClInclude Include="..\NoteEx\CCardList.h" />
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
+	<ClInclude Include="..\NoteEx\CApplication.h" />
+	<ClInclude Include="..\NoteEx\CMain.h" />
+	<ClInclude Include="harness\include\pynote\harness\app_fixture.h" />
 	<ClInclude Include="..\NoteEx\CHistoryView.h" />
 	<ClInclude Include="..\NoteEx\CThreadModalGuard.h" />
 	<ClInclude Include="..\NoteEx\CImportDialog.h" />
@@ -184,6 +187,14 @@
 	<ClCompile Include="harness\src\w4_card_meta_test.cpp" />
 	<ClCompile Include="harness\src\w3_settings_bus_status_test.cpp" />
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp" />
+	<ClCompile Include="..\NoteEx\CApplication.cpp" />
+	<ClCompile Include="..\NoteEx\CMain.cpp" />
+	<ClCompile Include="harness\src\app_fixture.cpp" />
+	<ClCompile Include="harness\src\app_fixture_test.cpp" />
+	<ClCompile Include="harness\src\w3_app_window_test.cpp" />
+	<ClCompile Include="harness\src\w6_app_window_test.cpp" />
+	<ClCompile Include="unit\win32_single_instance_rows_test.cpp" />
+	<ClCompile Include="unit\window_lifecycle_rows_test.cpp" />
 	<ClCompile Include="..\NoteEx\CHistoryView.cpp" />
 	<ClCompile Include="harness\src\w7_history_view_test.cpp" />
 	<ClCompile Include="harness\src\w5_editor_surface_test.cpp" />

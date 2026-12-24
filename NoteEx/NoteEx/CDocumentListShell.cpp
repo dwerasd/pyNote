@@ -47,7 +47,7 @@ HMENU pynote::shell::CreateRuntimeMenu()
 	const HMENU hHelp = ::CreatePopupMenu();
 	if (!hRoot || !hWindow || !hFile || !hEdit || !hView || !hHelp) { goto failed; }
 	if (!append(hWindow, MF_STRING, IDM_NEW_WINDOW, L"새 창\tCtrl+Shift+N") ||
-		!append(hFile, MF_GRAYED, IDM_NEW_DOCUMENT, L"새 문서\tCtrl+N") ||
+		!append(hFile, MF_STRING, IDM_NEW_DOCUMENT, L"새 문서\tCtrl+N") ||
 		!append(hFile, MF_STRING, IDM_DOCUMENT_LIST, L"문서 목록…\tCtrl+O") ||
 		!append(hFile, MF_SEPARATOR, 0, nullptr) ||
 		!append(hFile, MF_GRAYED, IDM_IMPORT_TEXT, L"파일 가져오기…\tCtrl+Shift+I") ||

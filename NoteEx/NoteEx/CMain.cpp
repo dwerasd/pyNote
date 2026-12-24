@@ -47,25 +47,12 @@ namespace
 			Display.sTimeZone = sValue;
 		}
 		_Page.SetDisplaySettings(Display);
-		// 카드 컨텍스트 메뉴의 진짜 실행기는 셸이 건다 - 컨트롤 기본값은 비어 있어야
-		// 시험 프로세스의 우클릭이 모달 팝업을 열지 않는다(W4 S4 spec §3.4.6).
-		// TPM_RETURNCMD 는 WM_COMMAND 라우팅을 아예 건너뛰고, 목록이 좌 press 에서 잡은
-		// 캡처가 살아 있으면 팝업이 즉시 닫히므로 먼저 캡처를 놓는다.
-		_Page.SetContextMenuExecutor([](HMENU _hMenu, POINT _Screen) -> UINT
-			{
-				::ReleaseCapture();
-				// 소유 창을 목록 HWND 로 줄 수 없다 - bind_card_list 는 Init 앞에서 돌아
-				// 그 시점에 목록 창이 아직 없고, 실행기 시그니처도 (HMENU, POINT) 고정이다.
-				return(static_cast<UINT>(::TrackPopupMenu(_hMenu,
-					TPM_RETURNCMD | TPM_RIGHTBUTTON, _Screen.x, _Screen.y, 0,
-					::GetActiveWindow(), nullptr)));
-			});
-		// 진짜 드래그 실행기도 같은 이유로 셸이 건다(fix1). 컨트롤 기본값이 비어 있어야
-		// 읽기 전용 S1~S3 시험이 실제 모달 드래그 루프에 들지 않는다 - 시험 프로세스는
-		// D2D 스왑체인이 만든 OLE 아파트를 갖게 되므로 기본값이 진짜 러너면 그 루프의
-		// 종료가 데스크톱 상태(물리 좌버튼·커서 위치)에 좌우된다.
-		_Page.SetDragRunner([](IDataObject* _pData, IDropSource* _pSource, DWORD _nOkEffects,
-			DWORD* _pEffect) { return(::DoDragDrop(_pData, _pSource, _nOkEffects, _pEffect)); });
+		// 카드 컨텍스트 메뉴와 드래그의 진짜 실행기는 앱이 건다 - 컨트롤 기본값은 비어 있어야
+		// 시험 프로세스가 모달 팝업이나 모달 드래그 루프에 들지 않는다(W4 S4 spec §3.4.6).
+		const S_APPLICATION_SERVICES& Services = _Application.Services();
+		_Page.SetContextMenuExecutor(Services.TrackContextMenu);
+		_Page.SetDragRunner(Services.RunDrag);
+		_Page.SetDragDeletePrompt(Services.AskDragDelete);
 	}
 }
 
@@ -308,11 +295,63 @@ void C_MAIN::update_status_()
 	::SendMessageW(m_hStatus, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(sText.c_str()));
 }
 
+// m_sDocumentId 의 페이지를 두 pane 에 세우고 창과 잇는다.
+bool C_MAIN::open_page_()
+{
+	bind_card_list(m_DocumentPage, *m_pApplication);
+	// 원본 can_leave_editor(card_editor.py:514~517) - 먼저 저장하고 저장이 실패했을 때만 묻는다.
+	auto LeavePrompt = [this](HWND _hEditor)
+	{
+		if (m_DocumentPage.Save()) { return(C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save); }
+		const auto& Ask = m_pApplication->Services().AskLeave;
+		return(Ask ? Ask(_hEditor) : C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel);
+	};
+	if (!m_DocumentPage.Init(
+		m_hInst, m_LeftPane, m_EditorPane,
+		m_pApplication->Database(), m_pApplication->Repositories(), m_pApplication->CardService(),
+		m_pApplication->DraftCoordinator(), m_pApplication->SaveCoordinator(),
+		m_sWorkspaceId, *m_sDocumentId, LeavePrompt))
+	{
+		return(false);
+	}
+	// 새 페이지는 영속된 다중 선택 값에서 시작한다(원본 apply_settings).
+	if (m_hRuntimeMenu)
+	{
+		pynote::shell::SyncMultiSelection(
+			m_pApplication->Settings(), m_hRuntimeMenu, m_DocumentPage);
+	}
+	// 카드 생성·저장 완료가 페이지 통지 콜백을 거쳐 앱 버스 발행으로 간다.
+	m_DocumentPage.SetChangeNotifier([this]() { this->on_page_content_changed_(); });
+	return(true);
+}
+
+// 앞 페이지를 정리한 창에 지정 문서를 다시 세운다(원본 _create_page + _apply_ui_state_to_page +
+// _install_page + _save_workspace_from_ui).
+bool C_MAIN::show_document_(const std::string& _sDocumentId)
+{
+	std::optional<std::pair<int, int>> SplitSizes;
+	if (!m_pApplication->LoadDocumentSplit(m_sWorkspaceId, _sDocumentId, &SplitSizes)) { return(false); }
+	// 페이지 생성은 편집면에 포커스를 주며 창까지 활성화한다. 다른 창에서 일하던 사용자의
+	// 자리를 빼앗지 않도록 되돌린다(원본 setFocus 는 비활성 창을 활성화하지 않는다).
+	const HWND hOtherFocus = ::GetFocus();
+	const bool bOtherWindow = hOtherFocus && hOtherFocus != this->m_hWnd &&
+		!::IsChild(this->m_hWnd, hOtherFocus);
+	m_Splitter.SetSplitSizesDip(SplitSizes);
+	m_sDocumentId = _sDocumentId;
+	if (!this->open_page_()) { return(false); }
+	if (bOtherWindow && ::IsWindow(hOtherFocus)) { ::SetFocus(hOtherFocus); }
+	if (!m_pApplication->RebindWindowDocument(m_Token, m_sDocumentId))
+	{
+		DBGPRINT(L"창의 소유 문서 등록 갱신에 실패했습니다");
+	}
+	m_pApplication->PersistWindowState(m_Token, m_sWorkspaceId, m_sDocumentId);
+	this->update_title_();
+	this->layout_children();
+	return(true);
+}
+
 // 원본 _refill_after_document_removal(main_window.py:603~) - 시스템 주도 회수로
 // 비워진 창을 즉시 입력 가능한 문서로 다시 채운다.
-// CEILING: registry 항목의 문서 식별자는 재채움 뒤에도 옛 문서를 가리킨다(core 무수정
-// 계약이라 창 재결속 API 가 없다). 소유 판정은 CApplication 이 살아 있는 창의
-// DocumentId() 를 함께 보아 메운다 - 재결속 API 는 W7 에서 core 와 함께 연다.
 bool C_MAIN::refill_after_document_removal_()
 {
 	if (!m_pApplication) { return(false); }
@@ -320,35 +359,67 @@ bool C_MAIN::refill_after_document_removal_()
 	if (!sRefillId)
 	{
 		m_sDocumentId.reset();
+		m_pApplication->RebindWindowDocument(m_Token, std::nullopt);
 		this->update_title_();
 		this->update_status_();
 		return(false);
 	}
-	m_sDocumentId = *sRefillId;
-	bind_card_list(m_DocumentPage, *m_pApplication);
-	if (!m_DocumentPage.Init(
-		m_hInst, m_LeftPane, m_EditorPane,
-		m_pApplication->Database(), m_pApplication->Repositories(), m_pApplication->CardService(),
-		m_pApplication->DraftCoordinator(), m_pApplication->SaveCoordinator(),
-		m_sWorkspaceId, *m_sDocumentId))
+	if (!this->show_document_(*sRefillId))
 	{
 		DBGPRINT(L"재채움 페이지 생성에 실패했습니다");
 		return(false);
 	}
-	// 새 창·재채움 창은 영속된 다중 선택 값에서 시작한다(원본 apply_settings).
-	if (m_pApplication && m_hRuntimeMenu)
-	{
-		pynote::shell::SyncMultiSelection(
-			m_pApplication->Settings(), m_hRuntimeMenu, m_DocumentPage);
-	}
-	m_DocumentPage.SetChangeNotifier([this]() { this->on_page_content_changed_(); });
-	m_pApplication->PersistWindowState(m_Token, m_sWorkspaceId, m_sDocumentId);
-	this->update_title_();
-	this->layout_children();
 	// 발행 트리거 - 창의 문서 재채움이다. 발행을 시작한 창은 재진입 가드 덕에 방금 만든
 	// 페이지를 다시 읽지 않고, 상태 바 갱신은 그 안에서 함께 돈다.
 	this->on_page_content_changed_();
 	return(true);
+}
+
+bool C_MAIN::OpenDocumentLocal(const std::string& _sDocumentId)
+{
+	if (m_bCleaned || !m_pApplication) { return(false); }
+	if (m_sDocumentId == _sDocumentId)
+	{
+		::SetFocus(m_DocumentPage.EditorHwnd());
+		return(true);
+	}
+	if (m_sDocumentId && !this->ApproveDocumentLeave()) { return(false); }
+	if (pynote::shell::ClassifyDocumentChange(m_pApplication->Repositories(), _sDocumentId) !=
+		pynote::shell::E_DOCUMENT_CHANGE::Alive)
+	{
+		return(false);
+	}
+	const std::optional<std::string> sPrevious = m_sDocumentId;
+	if (sPrevious && !m_DocumentPage.PersistState(m_Splitter.SplitSizesDip()))
+	{
+		DBGPRINT(L"닫는 문서의 UI 상태 저장에 실패했습니다");
+	}
+	m_DocumentPage.Cleanup();
+	const bool bOpened = this->show_document_(_sDocumentId);
+	if (!bOpened)
+	{
+		DBGPRINT(L"요청한 문서의 페이지 생성에 실패해 앞 문서로 되돌립니다");
+		m_DocumentPage.Cleanup();
+		if (!sPrevious || !this->show_document_(*sPrevious)) { return(false); }
+	}
+	::SetFocus(m_DocumentPage.EditorHwnd());
+	this->update_status_();
+	return(bOpened);
+}
+
+// CEILING: 출처 필터에 가린 카드는 행이 없어 열지 못한다(원본은 연다). 페이지가 카드 id 로
+// 여는 진입점을 내면 이 두 단계를 그 호출로 바꾼다.
+bool C_MAIN::OpenCard(const std::string& _sCardId)
+{
+	if (m_bCleaned) { return(false); }
+	m_DocumentPage.FocusCardList();
+	return(m_DocumentPage.RevealCard(_sCardId) && m_DocumentPage.OpenSelectedCard());
+}
+
+bool C_MAIN::ApproveDocumentLeave()
+{
+	return(m_DocumentPage.Protect() &&
+		this->RequestLeave() != pynote::core::application::E_LEAVE_RESULT::Denied);
 }
 
 bool C_MAIN::Init(
@@ -374,7 +445,7 @@ bool C_MAIN::Init(
 		this->DestroyWindow();
 		return(false);
 	}
-	this->ShowWindow(bMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+	this->ShowWindow(bMaximized ? SW_SHOWMAXIMIZED : m_pApplication->Services().nShowCommand);
 	this->UpdateWindow();
 	return(true);
 }
@@ -388,7 +459,11 @@ pynote::core::application::E_LEAVE_RESULT C_MAIN::RequestLeave()
 {
 	// 창 닫기·앱 종료 참가자의 이탈 단계는 승인만이다(원본 closeEvent: can_leave_open_pages 뒤
 	// persist_open_page_ui_states) - 세션 해제는 persist 뒤 Cleanup 이 맡는다.
-	return(m_DocumentPage.CanLeave());
+	const auto eResult = m_DocumentPage.CanLeave();
+	// 거부는 편집 중이거나 저장에 실패한 세션이 남았다는 뜻이다. 상태 바가 앞서 적은
+	// "모든 변경 저장됨" 을 그대로 두지 않는다(원본은 편집기 상태 신호가 갱신한다).
+	if (eResult == pynote::core::application::E_LEAVE_RESULT::Denied) { this->update_status_(); }
+	return(eResult);
 }
 
 bool C_MAIN::PersistState()
@@ -472,25 +547,12 @@ LRESULT C_MAIN::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_hStatus = ::CreateWindowExW(0, STATUSCLASSNAMEW, L"준비",
 		WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0,
 		this->m_hWnd, reinterpret_cast<HMENU>(IDC_MAIN_STATUS), m_hInst, nullptr);
-	bind_card_list(m_DocumentPage, *m_pApplication);
-	if (!m_hStatus || !m_DocumentPage.Init(
-		m_hInst, m_LeftPane, m_EditorPane,
-		m_pApplication->Database(), m_pApplication->Repositories(), m_pApplication->CardService(),
-		m_pApplication->DraftCoordinator(), m_pApplication->SaveCoordinator(),
-		m_sWorkspaceId, *m_sDocumentId) ||
+	if (!m_hStatus || !this->open_page_() ||
 		!m_DocumentListShell.Initialize(m_hInst, this->m_hWnd))
 	{
 		return(-1);
 	}
 	m_DocumentListShell.Show();
-	// 새 창·재채움 창은 영속된 다중 선택 값에서 시작한다(원본 apply_settings).
-	if (m_pApplication && m_hRuntimeMenu)
-	{
-		pynote::shell::SyncMultiSelection(
-			m_pApplication->Settings(), m_hRuntimeMenu, m_DocumentPage);
-	}
-	// 카드 생성·저장 완료가 페이지 통지 콜백을 거쳐 앱 버스 발행으로 간다.
-	m_DocumentPage.SetChangeNotifier([this]() { this->on_page_content_changed_(); });
 	this->subscribe_change_bus_();
 	this->update_title_();
 	this->update_status_();
@@ -606,6 +668,12 @@ LRESULT C_MAIN::OnNewWindow(WORD, WORD, HWND, BOOL&)
 	return(0);
 }
 
+LRESULT C_MAIN::OnNewDocument(WORD, WORD, HWND, BOOL&)
+{
+	if (m_pApplication) { m_pApplication->CreateDocumentInNewWindow(); }
+	return(0);
+}
+
 LRESULT C_MAIN::OnDocumentList(WORD, WORD, HWND, BOOL&)
 {
 	if (!m_bFocusMode) { m_DocumentListShell.Show(); }
@@ -696,7 +764,9 @@ LRESULT C_MAIN::OnMenuExit(WORD, WORD, HWND, BOOL&)
 
 LRESULT C_MAIN::OnMenuAbout(WORD, WORD, HWND, BOOL&)
 {
-	CSimpleDialog<IDD_ABOUTBOX> dlg;
-	dlg.DoModal(this->m_hWnd);
+	if (m_pApplication && m_pApplication->Services().ShowAbout)
+	{
+		m_pApplication->Services().ShowAbout(this->m_hWnd);
+	}
 	return(0);
 }

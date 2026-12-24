@@ -78,6 +78,21 @@ namespace
 		return(Result);
 	}
 
+	// core 의 오류 문구는 좁은 한글 리터럴이라 CP949 바이트이고 sqlite 문구는 UTF-8 이다.
+	// CEILING: 둘이 한 문자열에 섞이면 sqlite 쪽 한글은 깨진다, core 문구를 u8 로 옮기면 해소.
+	std::wstring error_text(const std::string& _sValue)
+	{
+		std::wstring sText = wide(_sValue);
+		if (!sText.empty() || _sValue.empty()) { return(sText); }
+		constexpr UINT CORE_LITERAL_CODE_PAGE = 949;
+		const int nSize = ::MultiByteToWideChar(CORE_LITERAL_CODE_PAGE, 0,
+			_sValue.data(), static_cast<int>(_sValue.size()), nullptr, 0);
+		sText.resize(static_cast<std::size_t>(nSize));
+		::MultiByteToWideChar(CORE_LITERAL_CODE_PAGE, 0,
+			_sValue.data(), static_cast<int>(_sValue.size()), sText.data(), nSize);
+		return(sText);
+	}
+
 	std::int64_t now_us()
 	{
 		return(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -93,19 +108,70 @@ namespace
 	}
 }
 
+S_APPLICATION_SERVICES ProductionServices()
+{
+	S_APPLICATION_SERVICES Services;
+	Services.sSettingsRegistryRoot = L"Software\\pyNote\\pyNote";
+	Services.ShowMessage = [](HWND _hParent, const std::wstring& _sTitle,
+		const std::wstring& _sText, UINT _nIcon)
+	{
+		::MessageBoxW(_hParent, _sText.c_str(), _sTitle.c_str(), MB_OK | _nIcon | MB_APPLMODAL);
+	};
+	// 원본 _activate_window(app.py:1082~1089) 의 4 단이다.
+	Services.BringToFront = [](HWND _hWindow)
+	{
+		if (::IsIconic(_hWindow)) { ::ShowWindow(_hWindow, SW_RESTORE); }
+		else { ::ShowWindow(_hWindow, SW_SHOW); }
+		::BringWindowToTop(_hWindow);
+		// 전경 전환은 OS 규칙상 거절될 수 있다 - 시도하되 활성 토큰 등록이 관측 지점이다.
+		::SetForegroundWindow(_hWindow);
+	};
+	// CEILING: 원본 세 버튼 라벨(저장 / 버리기 / 계속 편집)은 comctl32 v6 TaskDialog 가 있어야
+	// 한다 - 매니페스트를 올리면 바꾼다. 기본 단추는 원본처럼 저장이다.
+	Services.AskLeave = [](HWND _hEditor)
+	{
+		const int nChoice = ::MessageBoxW(_hEditor,
+			L"저장하지 않은 변경이 있습니다.\n"
+			L"예: 저장 / 아니요: 버리기 / 취소: 계속 편집",
+			L"미저장 초안", MB_YESNOCANCEL | MB_ICONQUESTION);
+		return(nChoice == IDYES ? C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save :
+			nChoice == IDNO ? C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard :
+			C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel);
+	};
+	// TPM_RETURNCMD 는 WM_COMMAND 라우팅을 아예 건너뛰고, 목록이 좌 press 에서 잡은 캡처가
+	// 살아 있으면 팝업이 즉시 닫히므로 먼저 캡처를 놓는다. 소유 창을 목록 HWND 로 줄 수 없다 -
+	// 실행기 시그니처가 (HMENU, POINT) 고정이다.
+	Services.TrackContextMenu = [](HMENU _hMenu, POINT _Screen) -> UINT
+	{
+		::ReleaseCapture();
+		return(static_cast<UINT>(::TrackPopupMenu(_hMenu,
+			TPM_RETURNCMD | TPM_RIGHTBUTTON, _Screen.x, _Screen.y, 0,
+			::GetActiveWindow(), nullptr)));
+	};
+	Services.RunDrag = [](IDataObject* _pData, IDropSource* _pSource, DWORD _nOkEffects,
+		DWORD* _pEffect) { return(::DoDragDrop(_pData, _pSource, _nOkEffects, _pEffect)); };
+	Services.ShowAbout = [](HWND _hParent)
+	{
+		CSimpleDialog<IDD_ABOUTBOX> dlg;
+		dlg.DoModal(_hParent);
+	};
+	return(Services);
+}
+
 struct CApplication::S_STATE : CMessageFilter
 {
+	explicit S_STATE(S_APPLICATION_SERVICES _Services) : Services(std::move(_Services)) {}
+
+	const S_APPLICATION_SERVICES Services;
 	CApplication* pOwner{ nullptr };
 	HINSTANCE hInstance{ nullptr };
 	CAppModule Module;
 	CMessageLoop MessageLoop;
 	pynote::platform::C_WIN32_FILE_SYSTEM FileSystem;
-	pynote::platform::C_WIN32_DEVICE_SETTINGS Settings{ FileSystem };
+	pynote::platform::C_WIN32_DEVICE_SETTINGS Settings{ FileSystem, Services.sSettingsRegistryRoot };
 	pynote::platform::C_WIN32_SINGLE_INSTANCE Instance;
 	// 결속 행의 synced_mtime_ns 를 읽는 자리다. 되쓰기는 W6 이므로 여기서는 Stat 만 쓴다.
 	pynote::platform::C_WIN32_BINDING_FILE_SYSTEM BindingFileSystem;
-	// 기동 경로 안내의 seam. 결선 기본값은 MessageBoxW 이고 비대화형 구동은 대역을 끼운다.
-	std::function<void(const std::wstring&, const std::wstring&)> DialogSink;
 	pynote::core::storage::C_DATABASE Database;
 	pynote::core::storage::C_BACKUP_SERVICE BackupService{ FileSystem };
 	std::unique_ptr<pynote::core::storage::C_MIGRATION_BACKUP_HOOK> MigrationBackup;
@@ -298,9 +364,7 @@ struct CApplication::S_STATE : CMessageFilter
 		return(true);
 	}
 
-	// 소유 문서 집합이다. registry 항목과 살아 있는 창의 실제 문서를 합집합으로 본다 -
-	// 외부 소멸 뒤 재채움한 창은 registry 항목이 죽은 문서를 계속 가리키므로 registry
-	// 만 보면 이미 열린 문서를 후보로 다시 내놓아 중복 소유 불변식을 깬다.
+	// 소유 문서 집합이다. 창이 문서를 바꿀 때마다 RebindWindowDocument 로 등록을 맞춘다.
 	std::set<std::string> collect_owned_documents(
 		std::optional<pynote::core::application::WINDOW_TOKEN> _Exclude) const
 	{
@@ -310,13 +374,20 @@ struct CApplication::S_STATE : CMessageFilter
 			if (_Exclude && Window.Token == *_Exclude) { continue; }
 			if (Window.sDocumentId) { Owned.insert(*Window.sDocumentId); }
 		}
-		for (const auto& [Token, Window] : Windows)
-		{
-			if (!Window || (_Exclude && Token == *_Exclude)) { continue; }
-			const auto& sDocumentId = Window->DocumentId();
-			if (sDocumentId) { Owned.insert(*sDocumentId); }
-		}
 		return(Owned);
+	}
+
+	// 원본 _create_page 의 문서 자격 조건(main_window.py:472~478) - 있고 보관·휴지통이 아니다.
+	bool is_openable(const std::string& _sDocumentId)
+	{
+		return(pynote::shell::ClassifyDocumentChange(*Repositories, _sDocumentId) ==
+			pynote::shell::E_DOCUMENT_CHANGE::Alive);
+	}
+
+	C_MAIN* find_window(pynote::core::application::WINDOW_TOKEN _Token)
+	{
+		const auto it = Windows.find(_Token);
+		return(it == Windows.end() ? nullptr : it->second.get());
 	}
 
 	std::optional<std::string> choose_document(
@@ -414,7 +485,10 @@ struct CApplication::S_STATE : CMessageFilter
 	{
 		for (const auto& Entry : Windows)
 		{
-			if (Entry.second && !Entry.second->Protect())
+			bool bProtected = false;
+			try { bProtected = Entry.second && Entry.second->Protect(); }
+			catch (...) { bProtected = false; }
+			if (!bProtected)
 			{
 				DBGPRINT(L"앱 주도 전환 전 창의 recovery draft 보호에 실패했습니다");
 			}
@@ -422,6 +496,7 @@ struct CApplication::S_STATE : CMessageFilter
 	}
 
 	bool create_new_window(
+		const std::optional<std::string>& _sInitialDocumentId = std::nullopt,
 		std::string* _psDocumentId = nullptr,
 		pynote::core::application::WINDOW_TOKEN* _pToken = nullptr)
 	{
@@ -430,7 +505,13 @@ struct CApplication::S_STATE : CMessageFilter
 		std::vector<pynote::core::domain::S_DOCUMENT> Documents;
 		std::set<std::string> Eligible;
 		if (!this->list_eligible_documents(&Documents, &Eligible)) { return(false); }
-		std::optional<std::string> DocumentId = this->choose_document(Documents);
+		std::optional<std::string> DocumentId;
+		if (_sInitialDocumentId && Eligible.contains(*_sInitialDocumentId) &&
+			Registry.CanRegisterDocument(*_sInitialDocumentId))
+		{
+			DocumentId = _sInitialDocumentId;
+		}
+		else { DocumentId = this->choose_document(Documents); }
 		std::string sCreatedTitle;
 		if (!DocumentId)
 		{
@@ -559,18 +640,13 @@ struct CApplication::S_STATE : CMessageFilter
 		return(bOk);
 	}
 
-	// 원본 _activate_window(app.py:1082~1089) 의 4 단이다.
+	// 원본의 _protect_windows_quietly() + _activate_window() 짝이다.
 	bool activate_window(pynote::core::application::WINDOW_TOKEN _Token)
 	{
-		const auto it = Windows.find(_Token);
-		if (it == Windows.end() || !it->second || !::IsWindow(it->second->m_hWnd)) { return(false); }
+		const C_MAIN* pWindow = this->find_window(_Token);
+		if (!pWindow || !::IsWindow(pWindow->m_hWnd)) { return(false); }
 		this->protect_windows_quietly();
-		const HWND hWindow = it->second->m_hWnd;
-		if (::IsIconic(hWindow)) { ::ShowWindow(hWindow, SW_RESTORE); }
-		else { ::ShowWindow(hWindow, SW_SHOW); }
-		::BringWindowToTop(hWindow);
-		// 전경 전환은 OS 규칙상 거절될 수 있다 - 시도하되 활성 토큰 등록이 관측 지점이다.
-		::SetForegroundWindow(hWindow);
+		if (Services.BringToFront) { Services.BringToFront(pWindow->m_hWnd); }
 		return(Registry.Activate(_Token));
 	}
 
@@ -589,8 +665,13 @@ struct CApplication::S_STATE : CMessageFilter
 		return(nullptr);
 	}
 
+	void show_message(const std::wstring& _sTitle, const std::wstring& _sText, UINT _nIcon)
+	{
+		if (Services.ShowMessage) { Services.ShowMessage(this->dialog_parent(), _sTitle, _sText, _nIcon); }
+	}
+
 	// 원본 _binding_owner_window + _window_for_request + _open_bound_card(app.py:686~700,
-	// ui/main_window.py:1243~1253) 의 포팅 가능한 부분이다 - 목록 선택까지이고 편집기 열기는 W6 다.
+	// ui/main_window.py:1243~1253) 다. 검색 결과 열기와 같은 경로를 탄다.
 	bool route_bound_card(const std::string& _sCardId)
 	{
 		pynote::core::domain::S_CARD Card;
@@ -611,16 +692,7 @@ struct CApplication::S_STATE : CMessageFilter
 		// CEILING: 창이 0개면 원본은 create_window 로 요청 창을 만든다(app.py:700) - 포팅본은
 		// restore_windows 가 최소 1창을 보장한다는 전제에 기대 실패로 접는다(P2 감사 1-5).
 		if (Requesting == 0) { return(false); }
-		// CEILING: 결속 카드의 문서를 연 창이 없으면 제자리 문서 전환이 필요하고 그것은 W7
-		// 소유다(OpenDocument 가 false 로 돌린다) - 그때는 창을 만들지 않고 실패로 접는다.
-		if (!pOwner->OpenDocument(Requesting, Card.sDocumentId)) { return(false); }
-		if (!this->refresh_document_mapping()) { return(false); }
-		const auto itSettled = DocumentWindows.find(Card.sDocumentId);
-		if (itSettled == DocumentWindows.end()) { return(false); }
-		const auto it = Windows.find(itSettled->second);
-		if (it == Windows.end() || !it->second) { return(false); }
-		if (!it->second->DocumentPage().RevealCard(_sCardId)) { return(false); }
-		return(this->activate_window(itSettled->second));
+		return(pOwner->OpenSearchResult(Requesting, Card.sDocumentId, _sCardId));
 	}
 
 	// 기동 인자·파이프 수신 경로의 결선이다. 판정은 CApplication.h 의 ResolveOpenPath 가 갖는다.
@@ -631,7 +703,7 @@ struct CApplication::S_STATE : CMessageFilter
 		S_OPEN_PATH_SHELL Shell;
 		Shell.ShowDialog = [this](const std::wstring& _sTitle, const std::wstring& _sText)
 		{
-			if (DialogSink) { DialogSink(_sTitle, _sText); }
+			this->show_message(_sTitle, _sText, MB_ICONWARNING);
 		};
 		Shell.RouteBoundCard = [this](const std::string& _sCardId)
 		{
@@ -639,20 +711,25 @@ struct CApplication::S_STATE : CMessageFilter
 		};
 		Shell.CreateWindowForFile = [this, &CreatedToken](std::string* _psDocumentId)
 		{
-			return(this->create_new_window(_psDocumentId, &CreatedToken));
+			return(this->create_new_window(std::nullopt, _psDocumentId, &CreatedToken));
 		};
 		Shell.RevealAndActivate = [this, &CreatedToken](const std::string& _sCardId)
 		{
-			const auto it = Windows.find(CreatedToken);
-			if (it == Windows.end() || !it->second) { return(false); }
+			C_MAIN* pWindow = this->find_window(CreatedToken);
 			// 창이 선 뒤에 만든 카드라 목록을 다시 읽어야 행이 생긴다(원본 add_cards 자리).
-			if (!it->second->DocumentPage().Refresh()) { return(false); }
-			if (!it->second->DocumentPage().RevealCard(_sCardId)) { return(false); }
-			return(this->activate_window(CreatedToken));
+			if (!pWindow || !pWindow->DocumentPage().Refresh()) { return(false); }
+			return(pWindow->OpenCard(_sCardId) && this->activate_window(CreatedToken));
 		};
 		Shell.Now = []() { return(now_us()); };
-		return(ResolveOpenPath(
-			_sPath, *Repositories, *CardService, ParagraphParser, BindingFileSystem, Shell));
+		const bool bOpened = ResolveOpenPath(
+			_sPath, *Repositories, *CardService, ParagraphParser, BindingFileSystem, Shell);
+		// 원본 open_path(app.py:663~667) - 열기에 실패하면 이 요청이 만든 창을 회수한다. 마지막
+		// 창이면 종료 절차로 들어가므로 남긴다.
+		if (!bOpened && CreatedToken != 0 && Registry.Snapshot().size() > 1)
+		{
+			pOwner->RequestCloseWindow(CreatedToken);
+		}
+		return(bOpened);
 	}
 
 	// 원본 _prepare_window_for_input(app.py:860~) - 열 수 있는 문서가 없으면 만든다.
@@ -675,21 +752,10 @@ struct CApplication::S_STATE : CMessageFilter
 	// 없으면 무부모다. 실패해도 프로세스는 계속 산다.
 	void report_maintenance_failure(const std::string& _sError)
 	{
-		DBGPRINT(L"자동 유지보수 실패를 사용자에게 알립니다");
-		HWND hParent = nullptr;
-		for (const auto& Window : Registry.Snapshot())
-		{
-			const auto it = Windows.find(Window.Token);
-			if (it != Windows.end() && it->second && ::IsWindow(it->second->m_hWnd))
-			{
-				hParent = it->second->m_hWnd;
-				break;
-			}
-		}
 		const std::wstring sMessage =
-			L"자동 백업 전 DB 무결성 검사 또는 백업에 실패했습니다: " + wide(_sError);
-		::MessageBoxW(hParent, sMessage.c_str(), L"자동 백업 실패",
-			MB_OK | MB_ICONERROR | MB_APPLMODAL);
+			L"자동 백업 전 DB 무결성 검사 또는 백업에 실패했습니다: " + error_text(_sError);
+		DBGPRINT(L"%s", sMessage.c_str());
+		this->show_message(L"자동 백업 실패", sMessage, MB_ICONERROR);
 	}
 
 	void stop_maintenance_timer()
@@ -736,16 +802,10 @@ struct CApplication::S_STATE : CMessageFilter
 	}
 };
 
-CApplication::CApplication()
-	: m_pState(std::make_unique<S_STATE>())
+CApplication::CApplication(S_APPLICATION_SERVICES _Services)
+	: m_pState(std::make_unique<S_STATE>(std::move(_Services)))
 {
 	m_pState->pOwner = this;
-	m_pState->DialogSink = [State = m_pState.get()](
-		const std::wstring& _sTitle, const std::wstring& _sText)
-	{
-		::MessageBoxW(State->dialog_parent(), _sText.c_str(), _sTitle.c_str(),
-			MB_OK | MB_ICONWARNING | MB_APPLMODAL);
-	};
 }
 
 CApplication::~CApplication()
@@ -756,6 +816,8 @@ CApplication::~CApplication()
 CApplication::E_INITIALIZE_RESULT CApplication::Initialize(
 	HINSTANCE _hInstance, const pynote::platform::S_WIN32_STARTUP_OPTIONS& _Options)
 {
+	// 빈 뿌리는 HKCU 자체를 연다.
+	if (m_pState->Services.sSettingsRegistryRoot.empty()) { return(E_INITIALIZE_RESULT::Failure); }
 	m_pState->hInstance = _hInstance;
 	const auto eAcquire = m_pState->Instance.Acquire(_Options.sDatabasePath, _Options.Paths);
 	if (eAcquire == pynote::platform::C_WIN32_SINGLE_INSTANCE::E_ACQUIRE_RESULT::SecondaryNotified)
@@ -900,9 +962,32 @@ void CApplication::Shutdown()
 	if (g_pConfig) { delete g_pConfig; g_pConfig = nullptr; }
 }
 
-bool CApplication::CreateMainWindow()
+const S_APPLICATION_SERVICES& CApplication::Services() const noexcept { return(m_pState->Services); }
+
+std::vector<C_MAIN*> CApplication::Windows() const
 {
-	return(m_pState->create_new_window());
+	std::vector<C_MAIN*> Result;
+	for (const auto& Window : m_pState->Registry.Snapshot())
+	{
+		if (C_MAIN* pWindow = m_pState->find_window(Window.Token)) { Result.push_back(pWindow); }
+	}
+	return(Result);
+}
+
+bool CApplication::MaintenanceTimerActive() const noexcept { return(m_pState->bMaintenanceTimerActive); }
+
+bool CApplication::CreateMainWindow(const std::optional<std::string>& _sInitialDocumentId)
+{
+	return(m_pState->create_new_window(_sInitialDocumentId));
+}
+
+bool CApplication::CreateDocumentInNewWindow()
+{
+	if (!m_pState->Repositories) { return(false); }
+	std::string sDocumentId;
+	std::string sTitle;
+	if (!m_pState->create_document(&sDocumentId, &sTitle)) { return(false); }
+	return(this->OpenDocumentInNewWindow(sDocumentId));
 }
 
 void CApplication::RequestCloseWindow(pynote::core::application::WINDOW_TOKEN _Token)
@@ -973,16 +1058,51 @@ bool CApplication::OpenDocument(
 	std::optional<pynote::core::application::WINDOW_TOKEN> Owner;
 	const auto it = m_pState->DocumentWindows.find(_sDocumentId);
 	if (it != m_pState->DocumentWindows.end()) { Owner = it->second; }
-	if (pynote::shell::ResolveOpenDocumentTarget(Owner, _Requesting) ==
-		pynote::shell::E_OPEN_DOCUMENT_TARGET::ActivateOwner)
-	{
-		return(m_pState->activate_window(*Owner));
-	}
-	// 요청 창이 이미 그 문서를 들고 있으면 그 창을 앞으로 가져오는 것이 전부다.
-	// 다른 문서로의 제자리 전환은 문서 관리 UI(W7) 소유라 여기서 발명하지 않는다.
-	if (Owner && *Owner == _Requesting) { return(m_pState->activate_window(_Requesting)); }
-	DBGPRINT(L"요청 창의 제자리 문서 전환은 W7 소유입니다");
-	return(false);
+	const bool bOtherOwner = pynote::shell::ResolveOpenDocumentTarget(Owner, _Requesting) ==
+		pynote::shell::E_OPEN_DOCUMENT_TARGET::ActivateOwner;
+	C_MAIN* pTarget = m_pState->find_window(bOtherOwner ? *Owner : _Requesting);
+	if (!pTarget) { return(false); }
+	const bool bOpened = pTarget->OpenDocumentLocal(_sDocumentId);
+	if (bOtherOwner) { return(m_pState->activate_window(*Owner)); }
+	return(bOpened && m_pState->refresh_document_mapping());
+}
+
+bool CApplication::OpenDocumentInNewWindow(const std::string& _sDocumentId)
+{
+	if (_sDocumentId.empty() || !m_pState->refresh_document_mapping()) { return(false); }
+	const auto it = m_pState->DocumentWindows.find(_sDocumentId);
+	if (it != m_pState->DocumentWindows.end()) { return(m_pState->activate_window(it->second)); }
+	// 보관·휴지통 문서로 창을 만들면 요청한 문서가 아니라 엉뚱한 문서가 든 창이 남는다.
+	if (!m_pState->is_openable(_sDocumentId)) { return(false); }
+	return(m_pState->create_new_window(_sDocumentId));
+}
+
+bool CApplication::OpenSearchResult(
+	pynote::core::application::WINDOW_TOKEN _Requesting, const std::string& _sDocumentId,
+	const std::optional<std::string>& _sCardId)
+{
+	if (!this->OpenDocument(_Requesting, _sDocumentId)) { return(false); }
+	const auto it = m_pState->DocumentWindows.find(_sDocumentId);
+	if (it == m_pState->DocumentWindows.end()) { return(false); }
+	const auto Owner = it->second;
+	if (!m_pState->activate_window(Owner)) { return(false); }
+	if (!_sCardId) { return(true); }
+	C_MAIN* pOwnerWindow = m_pState->find_window(Owner);
+	return(pOwnerWindow && pOwnerWindow->OpenCard(*_sCardId));
+}
+
+bool CApplication::OpenPath(const std::wstring& _sPath)
+{
+	return(m_pState->open_path(_sPath));
+}
+
+bool CApplication::DestructivePreflight(const std::string& _sDocumentId)
+{
+	if (!m_pState->refresh_document_mapping()) { return(false); }
+	const auto it = m_pState->DocumentWindows.find(_sDocumentId);
+	if (it == m_pState->DocumentWindows.end()) { return(true); }
+	C_MAIN* pOwnerWindow = m_pState->find_window(it->second);
+	return(!pOwnerWindow || pOwnerWindow->ApproveDocumentLeave());
 }
 
 std::optional<std::string> CApplication::DocumentTitle(const std::string& _sDocumentId)
@@ -1048,6 +1168,12 @@ bool CApplication::RunAutomaticMaintenance()
 	if (sError.empty()) { return(true); }
 	m_pState->report_maintenance_failure(sError);
 	return(false);
+}
+
+bool CApplication::RebindWindowDocument(
+	pynote::core::application::WINDOW_TOKEN _Token, const std::optional<std::string>& _sDocumentId)
+{
+	return(m_pState->Registry.RebindDocument(_Token, _sDocumentId));
 }
 
 bool CApplication::PersistWindowState(

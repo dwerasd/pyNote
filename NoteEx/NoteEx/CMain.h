@@ -92,6 +92,8 @@ private:
 	void on_page_content_changed_();
 	void update_title_();
 	void update_status_();
+	bool open_page_();
+	bool show_document_(const std::string& _sDocumentId);
 	bool refill_after_document_removal_();
 	friend class C_MAIN_PANE_HOST;
 
@@ -114,10 +116,21 @@ public:
 	bool PreTranslateMessage(MSG* _pMessage);
 	static std::vector<ACCEL> RuntimeAccelerators();
 
+	// 원본 open_document_local(main_window.py:388~431)의 사용자 주도 갈래다. 다른 창이 연
+	// 문서인지는 CApplication::OpenDocument 가 먼저 확인한다.
+	bool OpenDocumentLocal(const std::string& _sDocumentId);
+	// 원본 DocumentPage.open_card(document_page.py:303~310).
+	bool OpenCard(const std::string& _sCardId);
+	// 원본 can_leave_editor(protect_now=True) - 초안을 보호한 뒤 이탈 승인을 받는다.
+	bool ApproveDocumentLeave();
+
+	pynote::core::application::WINDOW_TOKEN Token() const noexcept { return(m_Token); }
+	const std::string& WorkspaceId() const noexcept { return(m_sWorkspaceId); }
+
 	C_DOCUMENT_PAGE& DocumentPage() noexcept { return(m_DocumentPage); }
 	const C_DOCUMENT_PAGE& DocumentPage() const noexcept { return(m_DocumentPage); }
 	HWND StatusHwnd() const noexcept { return(m_hStatus); }
-	// 소유 문서는 외부 소멸 뒤 재채움으로 바뀐다 - 소유 판정은 이 살아 있는 값을 본다.
+	// 소유 문서는 제자리 전환과 외부 소멸 뒤 재채움으로 바뀐다.
 	const std::optional<std::string>& DocumentId() const noexcept { return(m_sDocumentId); }
 	HMENU RuntimeMenu() const noexcept { return(m_hRuntimeMenu); }
 	bool FocusMode() const noexcept { return(m_bFocusMode); }
@@ -136,6 +149,7 @@ public:
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)
 		COMMAND_ID_HANDLER(IDM_RESET_GEOMETRY, OnResetGeometry)
 		COMMAND_ID_HANDLER(IDM_NEW_WINDOW, OnNewWindow)
+		COMMAND_ID_HANDLER(IDM_NEW_DOCUMENT, OnNewDocument)
 		COMMAND_ID_HANDLER(IDM_DOCUMENT_LIST, OnDocumentList)
 		COMMAND_ID_HANDLER(IDM_GLOBAL_SEARCH, OnGlobalSearch)
 		COMMAND_ID_HANDLER(IDM_SAVE_CARD, OnSaveCard)
@@ -163,6 +177,7 @@ public:
 	LRESULT OnPaint(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnResetGeometry(WORD, WORD, HWND, BOOL&);
 	LRESULT OnNewWindow(WORD, WORD, HWND, BOOL&);
+	LRESULT OnNewDocument(WORD, WORD, HWND, BOOL&);
 	LRESULT OnDocumentList(WORD, WORD, HWND, BOOL&);
 	LRESULT OnGlobalSearch(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSaveCard(WORD, WORD, HWND, BOOL&);
