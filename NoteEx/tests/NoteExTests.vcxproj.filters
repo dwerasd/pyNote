@@ -531,5 +531,11 @@
 	<ClCompile Include="harness\src\finish3_shell_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
+	<ClCompile Include="unit\finish3_store_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\finish3_store_ui_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
   </ItemGroup>
 </Project>

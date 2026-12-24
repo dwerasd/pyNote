@@ -246,6 +246,8 @@
 	<ClCompile Include="..\NoteEx\CCardTrashDialog.cpp" />
 	<ClCompile Include="harness\src\w7_app_card_trash_test.cpp" />
 	<ClCompile Include="harness\src\finish3_shell_test.cpp" />
+	<ClCompile Include="unit\finish3_store_test.cpp" />
+	<ClCompile Include="harness\src\finish3_store_ui_test.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
