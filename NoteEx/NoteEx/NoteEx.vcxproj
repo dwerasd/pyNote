@@ -270,6 +270,7 @@
     <ClInclude Include="Resource.h" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="CHistoryView.h" />
+    <ClInclude Include="CThreadModalGuard.h" />
     <ClInclude Include="CImportDialog.h" />
   </ItemGroup>
   <ItemGroup>

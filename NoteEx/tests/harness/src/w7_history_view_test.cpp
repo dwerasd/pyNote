@@ -2,10 +2,12 @@
 
 #include "CDocumentPage.h"
 #include "CHistoryView.h"
+#include "CThreadModalGuard.h"
 #include "pynote/harness/win32_harness.h"
 
 #include <commctrl.h>
 #include <richedit.h>
+#include <sqlite3/sqlite3.h>
 
 // windows.h 의 CreateEvent 매크로가 repositories.h 의 멤버 이름을 바꾸기 전에 걷는다.
 #ifdef CreateEvent
@@ -25,12 +27,14 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "NoteExCore")
@@ -45,7 +49,7 @@ namespace
 	using pynote::harness::TestWindow;
 	using pynote::harness::drain_messages;
 	using pynote::harness::wait_until;
-	using namespace std::chrono_literals;
+	using std::chrono_literals::operator""ms;
 
 	std::string u8s(const char8_t* _psz) { return(std::string(reinterpret_cast<const char*>(_psz))); }
 
@@ -423,10 +427,33 @@ namespace
 		return(_View.PreTranslateMessage(&Message));
 	}
 
+	// 클립보드 관리 도구가 잠깐 쥐고 있을 수 있어 여는 것만 다시 시도한다.
+	bool open_clipboard(HWND _hOwner)
+	{
+		for (int nAttempt = 0; nAttempt < 50; ++nAttempt)
+		{
+			if (::OpenClipboard(_hOwner)) { return(true); }
+			::Sleep(10);
+		}
+		return(false);
+	}
+
+	// 유니코드 글자만 되돌린다. 시험 전의 다른 형식(파일·그림·서식)은 잃는다.
+	void restore_clipboard(HWND _hOwner, const std::wstring& _sSaved)
+	{
+		if (_sSaved.empty() || !open_clipboard(_hOwner)) { return; }
+		::EmptyClipboard();
+		HGLOBAL hText = ::GlobalAlloc(GMEM_MOVEABLE, (_sSaved.size() + 1) * sizeof(wchar_t));
+		std::copy_n(_sSaved.c_str(), _sSaved.size() + 1, static_cast<wchar_t*>(::GlobalLock(hText)));
+		::GlobalUnlock(hText);
+		::SetClipboardData(CF_UNICODETEXT, hText);
+		::CloseClipboard();
+	}
+
 	std::wstring clipboard_text(HWND _hOwner)
 	{
 		std::wstring sText;
-		if (!::OpenClipboard(_hOwner)) { return(sText); }
+		if (!open_clipboard(_hOwner)) { return(sText); }
 		if (HANDLE hData = ::GetClipboardData(CF_UNICODETEXT))
 		{
 			if (const void* pText = ::GlobalLock(hData))
@@ -451,6 +478,9 @@ namespace
 		std::wstring sTitle;
 		std::wstring sText;
 		WORD nDefault{ 0 };
+		// 상자가 떠 있는 동안 관측할 같은 스레드의 다른 창이다. Esc 한 번도 그 창에 보낸다.
+		HWND hOther{};
+		bool bOtherEnabled{ true };
 	};
 	S_BOX_PROBE g_Box;
 
@@ -478,6 +508,11 @@ namespace
 			g_Box.sText = window_text(::GetDlgItem(hDialog, 0xFFFF));
 			const LRESULT nDefault = ::SendMessageW(hDialog, DM_GETDEFID, 0, 0);
 			if (HIWORD(nDefault) == DC_HASDEFID) { g_Box.nDefault = LOWORD(nDefault); }
+			if (g_Box.hOther)
+			{
+				g_Box.bOtherEnabled = enabled(g_Box.hOther);
+				::PostMessageW(g_Box.hOther, WM_KEYDOWN, VK_ESCAPE, 1);
+			}
 			if (g_Box.eAction == S_BOX_PROBE::E_ACTION::Escape)
 			{
 				::PostMessageW(::GetDlgItem(hDialog, IDYES), WM_KEYDOWN, VK_ESCAPE, 1);
@@ -525,6 +560,60 @@ namespace
 		HHOOK m_hHook{};
 		UINT_PTR m_nTimer{};
 	};
+
+	// 커밋 뒤의 이벤트 목록 조회만 실패시킨다(복구는 성공하고 화면 갱신만 실패한다).
+	struct S_RELOAD_BLOCK
+	{
+		bool bCommitted{ false };
+		int nDenied{ 0 };
+	};
+
+	int mark_committed(void* _pContext)
+	{
+		static_cast<S_RELOAD_BLOCK*>(_pContext)->bCommitted = true;
+		return(0);
+	}
+
+	int deny_events_after_commit(void* _pContext, int _nAction, const char* _pszFirst, const char*, const char*,
+		const char*)
+	{
+		auto* pBlock = static_cast<S_RELOAD_BLOCK*>(_pContext);
+		if (pBlock->bCommitted && _nAction == SQLITE_READ && _pszFirst && std::strcmp(_pszFirst, "edit_events") == 0)
+		{
+			++pBlock->nDenied;
+			return(SQLITE_DENY);
+		}
+		return(SQLITE_OK);
+	}
+
+	// 목록이 받은 행 측정 요청 수를 센다.
+	LRESULT CALLBACK count_measures(HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
+		UINT_PTR _uId, DWORD_PTR _dwCount)
+	{
+		if (_uMessage == LVM_GETSTRINGWIDTHW || _uMessage == LVM_GETITEMTEXTW)
+		{
+			++*reinterpret_cast<int*>(_dwCount);
+		}
+		if (_uMessage == WM_NCDESTROY) { ::RemoveWindowSubclass(_hWnd, &count_measures, _uId); }
+		return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam));
+	}
+
+	struct S_RICH_POSITION
+	{
+		LONG nFirstLine{ 0 };
+		LONG nStart{ 0 };
+		LONG nEnd{ 0 };
+
+		bool operator==(const S_RICH_POSITION&) const = default;
+	};
+
+	S_RICH_POSITION rich_position(HWND _hRich)
+	{
+		CHARRANGE Range{};
+		::SendMessageW(_hRich, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&Range));
+		return(S_RICH_POSITION{ static_cast<LONG>(::SendMessageW(_hRich, EM_GETFIRSTVISIBLELINE, 0, 0)),
+			Range.cpMin, Range.cpMax });
+	}
 }
 
 // 대응 원본: tests/ui/test_history_view.py::test_history_view_switches_timeline_and_revision_diff_and_restores
@@ -950,15 +1039,7 @@ TEST_CASE("history view keyboard focus and back request", "[W7-history][history-
 	const std::wstring sSaved = clipboard_text(Fixture.Parent().hwnd());
 	REQUIRE(press(View, 'C', true));
 	CHECK(clipboard_text(Fixture.Parent().hwnd()) == row_text(View.RevisionListHwnd(), 0));
-	if (!sSaved.empty() && ::OpenClipboard(Fixture.Parent().hwnd()))
-	{
-		::EmptyClipboard();
-		HGLOBAL hText = ::GlobalAlloc(GMEM_MOVEABLE, (sSaved.size() + 1) * sizeof(wchar_t));
-		std::copy_n(sSaved.c_str(), sSaved.size() + 1, static_cast<wchar_t*>(::GlobalLock(hText)));
-		::GlobalUnlock(hText);
-		::SetClipboardData(CF_UNICODETEXT, hText);
-		::CloseClipboard();
-	}
+	restore_clipboard(Fixture.Parent().hwnd(), sSaved);
 
 	// 포커스를 가진 복구 버튼이 꺼지면 미리보기로 간다.
 	select_rows(View.RevisionListHwnd(), { 1 }, 1);
@@ -1194,4 +1275,269 @@ TEST_CASE("history view layout palette and literal text rendering",
 	const CHARFORMAT2W Delete = format_at(View.DiffHwnd(), L"- a");
 	CHECK(Delete.crBackColor == RGB(0xff, 0xd7, 0xd5));
 	CHECK(Delete.crTextColor == RGB(0x8b, 0x00, 0x00));
+}
+
+TEST_CASE("history view preview shows an RTF looking revision body verbatim",
+	"[W7-history][history-view][WTL-CAP-RE-016]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Save(u8s(u8"{\\rtf1\\ansi {\\b bold} text\\par next}"));
+	Fixture.Save(u8s(u8"다른 본문"));
+	C_HISTORY_VIEW& View = Fixture.View();
+	REQUIRE(View.SetCard(CARD_ID));
+
+	select_rows(View.RevisionListHwnd(), { 1 }, 1);
+
+	CHECK(rich_text(View.PreviewHwnd()) == L"{\\rtf1\\ansi {\\b bold} text\\par next}");
+	CHECK_FALSE(shown(View.PreviewPlaceholderHwnd()));
+}
+
+TEST_CASE("history view diff drops only the newline the original pre block drops",
+	"[W7-history][history-view][WTL-CAP-FI-104]")
+{
+	C_FIXTURE Fixture;
+	C_HISTORY_VIEW& View = Fixture.View();
+	const auto diff_of = [&](const char* _pszCommitted, const char* _pszDraft) {
+		app::S_SAVE_CONFLICT Conflict = original_conflict();
+		Conflict.sCommittedText = _pszCommitted;
+		Conflict.sDraftText = _pszDraft;
+		View.ShowSaveConflict(Conflict);
+		return(rich_text(View.DiffHwnd()));
+	};
+
+	// 기대값은 원본 _diff_html 을 QTextBrowser 에 넣어 얻은 글자다.
+	CHECK(diff_of("a\nsame\n", "b\nsame\n") == L"- a\r+ b\r  same");
+	CHECK(diff_of("a\nsame", "b\nsame") == L"- a\r+ b\r  same");
+	CHECK(diff_of("same\na\n", "same\nb\n") == L"  same\r- a\r+ b");
+	CHECK(diff_of("same\na", "same\nb") == L"  same\r- a+ b");
+}
+
+TEST_CASE("thread modal guard disables only the other enabled visible windows of the thread",
+	"[W7-history][history-view][modal-guard]")
+{
+	using pynote::harness::TestWindowOptions;
+	TestWindow Owner(TestWindowOptions{ L"owner", 200, 150, true });
+	TestWindow Other(TestWindowOptions{ L"other", 200, 150, true });
+	TestWindow Disabled(TestWindowOptions{ L"disabled", 200, 150, true });
+	TestWindow Hidden(TestWindowOptions{ L"hidden", 200, 150, false });
+	auto pClosing = std::make_unique<TestWindow>(TestWindowOptions{ L"closing", 200, 150, true });
+	::EnableWindow(Disabled.hwnd(), FALSE);
+	const HWND hChild = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10,
+		Owner.hwnd(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
+	REQUIRE(hChild != nullptr);
+	{
+		// 자식 창을 넘겨도 그 최상위 창은 건드리지 않는다.
+		const C_THREAD_MODAL_GUARD Guard(hChild);
+		CHECK(enabled(Owner.hwnd()));
+		CHECK_FALSE(enabled(Other.hwnd()));
+		CHECK_FALSE(enabled(pClosing->hwnd()));
+		CHECK(enabled(Hidden.hwnd()));
+		{
+			const C_THREAD_MODAL_GUARD Nested(Other.hwnd());
+			CHECK_FALSE(enabled(Owner.hwnd()));
+		}
+		CHECK(enabled(Owner.hwnd()));
+		CHECK_FALSE(enabled(Other.hwnd()));
+		// 막은 창이 그 사이에 사라져도 된다.
+		pClosing.reset();
+	}
+	CHECK(enabled(Owner.hwnd()));
+	CHECK(enabled(Other.hwnd()));
+	CHECK_FALSE(enabled(Disabled.hwnd()));
+	CHECK(enabled(Hidden.hwnd()));
+}
+
+TEST_CASE("history view boxes block the other windows and keep Esc on their own box",
+	"[W7-history][history-view][WTL-CAP-FI-106]")
+{
+	C_FIXTURE Fixture;
+	TestWindow Other(pynote::harness::TestWindowOptions{ L"other", 200, 150, true });
+	{
+		const C_BOX_DRIVER Driver(S_BOX_PROBE::E_ACTION::Command, IDYES);
+		g_Box.hOther = Other.hwnd();
+		CHECK(MakeHistoryRestoreConfirm()(Fixture.Parent().hwnd(), L"과거 리비전 복구", L"질문 본문"));
+		CHECK(g_Box.bSeen);
+		CHECK_FALSE(g_Box.bOtherEnabled);
+	}
+	CHECK(enabled(Other.hwnd()));
+	CHECK(enabled(Fixture.Parent().hwnd()));
+	drain_messages();
+	// 다른 창의 Esc 는 상자의 답이 되지 않고 그 창에 그대로 간다.
+	CHECK(std::any_of(Other.messages().begin(), Other.messages().end(),
+		[](const pynote::harness::RecordedMessage& _Message) {
+			return(_Message.message == WM_KEYDOWN && _Message.wparam == VK_ESCAPE);
+		}));
+	CHECK_FALSE(Other.received(WM_COMMAND));
+	{
+		const C_BOX_DRIVER Driver(S_BOX_PROBE::E_ACTION::Command, IDOK);
+		g_Box.hOther = Other.hwnd();
+		MakeHistoryFailureNotice()(Fixture.Parent().hwnd(), L"복구 실패", L"사유");
+		CHECK(g_Box.bSeen);
+		CHECK_FALSE(g_Box.bOtherEnabled);
+	}
+	CHECK(enabled(Other.hwnd()));
+}
+
+TEST_CASE("history view does not announce a restore when the reload fails",
+	"[W7-history][history-view][WTL-CAP-FI-106]")
+{
+	S_RELOAD_BLOCK Block;
+	C_FIXTURE Fixture;
+	Fixture.Save(u8s(u8"첫 줄\n새 문장"));
+	C_HISTORY_VIEW& View = Fixture.View();
+	int nRestored = 0;
+	std::vector<std::wstring> Failures;
+	std::vector<std::wstring> Notices;
+	View.SetRestoreConfirm([](HWND, const std::wstring&, const std::wstring&) { return(true); });
+	View.SetFailureNotice([&](HWND, const std::wstring& _sTitle, const std::wstring&) { Notices.push_back(_sTitle); });
+	View.SetRestoreFailed([&](const std::wstring& _sText) { Failures.push_back(_sText); });
+	View.SetCardRestored([&](const domain::S_CARD&) { ++nRestored; });
+	REQUIRE(View.SetDocument(DOCUMENT_ID));
+	REQUIRE(View.SetCard(CARD_ID));
+	select_rows(View.RevisionListHwnd(), { 1 }, 1);
+	const std::size_t nRevisions = Fixture.Revisions().size();
+
+	sqlite3* pHandle = Fixture.Database().Handle();
+	::sqlite3_commit_hook(pHandle, &mark_committed, &Block);
+	::sqlite3_set_authorizer(pHandle, &deny_events_after_commit, &Block);
+	View.ConfirmAndRestore();
+	::sqlite3_set_authorizer(pHandle, nullptr, nullptr);
+	::sqlite3_commit_hook(pHandle, nullptr, nullptr);
+
+	CHECK(Block.nDenied > 0);
+	// 커밋은 남고, 복구 알림 대신 실패 알림이 한 번 나온다.
+	CHECK(Fixture.Revisions().size() == nRevisions + 1);
+	CHECK(nRestored == 0);
+	CHECK(Failures.size() == 1);
+	CHECK(Notices == std::vector<std::wstring>{ L"복구 실패" });
+}
+
+TEST_CASE("history view conflict for an unknown card changes nothing", "[W7-history][history-view]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Save(u8s(u8"첫 줄\n새 문장"));
+	C_HISTORY_VIEW& View = Fixture.View();
+	REQUIRE(View.SetCard(CARD_ID));
+	const std::wstring sPreview = rich_text(View.PreviewHwnd());
+
+	app::S_SAVE_CONFLICT Conflict = original_conflict();
+	Conflict.sCardId = "card-missing";
+	View.ShowSaveConflict(Conflict);
+
+	CHECK_FALSE(shown(View.NoticeHwnd()));
+	CHECK(View.ActiveTab() == C_HISTORY_VIEW::TAB_EVENTS);
+	CHECK(rich_text(View.PreviewHwnd()) == sPreview);
+	CHECK(rich_text(View.DiffHwnd()).empty());
+}
+
+TEST_CASE("history view copy retries while another window holds the clipboard",
+	"[W7-history][history-view]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Save(u8s(u8"첫 줄\n새 문장"));
+	C_HISTORY_VIEW& View = Fixture.View();
+	REQUIRE(View.SetCard(CARD_ID));
+	select_rows(View.RevisionListHwnd(), { 1 }, 1);
+	::SetFocus(View.RevisionListHwnd());
+	const std::wstring sSaved = clipboard_text(Fixture.Parent().hwnd());
+
+	std::atomic<int> nHeld{ 0 };
+	std::thread Holder([&nHeld] {
+		const HWND hHolder = ::CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+			nullptr, nullptr);
+		const bool bOpen = open_clipboard(hHolder);
+		nHeld = bOpen ? 1 : -1;
+		if (bOpen)
+		{
+			::Sleep(60);
+			::CloseClipboard();
+		}
+		::DestroyWindow(hHolder);
+	});
+	wait_until([&] { return(nHeld != 0); }, 2000ms);
+	const bool bHandled = press(View, 'C', true);
+	Holder.join();
+
+	REQUIRE(nHeld == 1);
+	REQUIRE(bHandled);
+	CHECK(clipboard_text(Fixture.Parent().hwnd()) == row_text(View.RevisionListHwnd(), 1));
+	restore_clipboard(Fixture.Parent().hwnd(), sSaved);
+}
+
+TEST_CASE("history view resize keeps the column width without measuring rows",
+	"[W7-history][history-view]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Save(u8s(u8"첫 줄\n새 문장"));
+	C_HISTORY_VIEW& View = Fixture.View();
+	int nMeasures = 0;
+	for (const HWND hList : { View.EventListHwnd(), View.RevisionListHwnd() })
+	{
+		REQUIRE(::SetWindowSubclass(hList, &count_measures, 77, reinterpret_cast<DWORD_PTR>(&nMeasures)));
+	}
+	REQUIRE(View.SetDocument(DOCUMENT_ID));
+	REQUIRE(View.SetCard(CARD_ID));
+	CHECK(nMeasures > 0);
+
+	nMeasures = 0;
+	::MoveWindow(View.Hwnd(), 0, 0, 160, 500, FALSE);
+	::MoveWindow(View.Hwnd(), 0, 0, 150, 600, FALSE);
+	CHECK(nMeasures == 0);
+
+	// 좁은 창에서는 열 너비가 가장 긴 행 + 여백이다.
+	const HWND hList = View.EventListHwnd();
+	const int nWidth = ListView_GetColumnWidth(hList, 0);
+	int nWidest = 0;
+	for (int i = 0; i < ListView_GetItemCount(hList); ++i)
+	{
+		const std::wstring sRow = row_text(hList, i);
+		nWidest = (std::max)(nWidest, static_cast<int>(ListView_GetStringWidth(hList, sRow.c_str())));
+	}
+	CHECK(nWidth == nWidest + ::MulDiv(16, static_cast<int>(::GetDpiForWindow(View.Hwnd())), 96));
+
+	// 글꼴이 다시 만들어지면 다시 잰다.
+	nMeasures = 0;
+	::SendMessageW(View.Hwnd(), WM_DPICHANGED_AFTERPARENT, 0, 0);
+	CHECK(nMeasures > 0);
+}
+
+TEST_CASE("history view keeps the reading position and selection across a recolor",
+	"[W7-history][history-view]")
+{
+	C_FIXTURE Fixture;
+	std::string sLong;
+	for (int i = 0; i < 6000; ++i) { sLong += "line " + std::to_string(i) + "\n"; }
+	Fixture.Save(sLong);
+	Fixture.Save(sLong + "tail\n");
+	C_HISTORY_VIEW& View = Fixture.View();
+	REQUIRE(View.SetCard(CARD_ID));
+	select_rows(View.RevisionListHwnd(), { 0, 1 }, 1);
+	const HWND hPreview = View.PreviewHwnd();
+	const HWND hDiff = View.DiffHwnd();
+	for (const HWND hRich : { hPreview, hDiff })
+	{
+		CHARRANGE Range{ 100, 130 };
+		::SendMessageW(hRich, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&Range));
+		// 픽셀 위치가 16비트를 넘는 깊이까지 내려간다.
+		::SendMessageW(hRich, EM_LINESCROLL, 0,
+			5000 - ::SendMessageW(hRich, EM_GETFIRSTVISIBLELINE, 0, 0));
+	}
+	const S_RICH_POSITION Preview = rich_position(hPreview);
+	const S_RICH_POSITION Diff = rich_position(hDiff);
+	REQUIRE(Preview == S_RICH_POSITION{ 5000, 100, 130 });
+	REQUIRE(Diff == S_RICH_POSITION{ 5000, 100, 130 });
+
+	View.SetPalette(DarkHistoryPalette());
+	CHECK(rich_position(hPreview) == Preview);
+	CHECK(rich_position(hDiff) == Diff);
+	::SendMessageW(View.Hwnd(), WM_THEMECHANGED, 0, 0);
+	CHECK(rich_position(hPreview) == Preview);
+	CHECK(rich_position(hDiff) == Diff);
+	::SendMessageW(View.Hwnd(), WM_DPICHANGED_AFTERPARENT, 0, 0);
+	CHECK(rich_position(hPreview) == Preview);
+	CHECK(rich_position(hDiff) == Diff);
+
+	// 다른 리비전을 고르면 맨 위에서 시작한다.
+	select_rows(View.RevisionListHwnd(), { 0 }, 0);
+	CHECK(rich_position(hPreview).nFirstLine == 0);
 }

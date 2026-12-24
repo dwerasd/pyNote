@@ -66,6 +66,9 @@
     <ClInclude Include="CHistoryView.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="CThreadModalGuard.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
 	<ClInclude Include="CImportDialog.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>

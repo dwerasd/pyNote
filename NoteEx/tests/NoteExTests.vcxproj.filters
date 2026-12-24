@@ -85,6 +85,9 @@
 	<ClInclude Include="..\NoteEx\CHistoryView.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CThreadModalGuard.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
 	<ClInclude Include="..\NoteEx\CImportDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>

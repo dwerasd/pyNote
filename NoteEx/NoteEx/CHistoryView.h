@@ -174,6 +174,7 @@ private:
 	void flush_selection_();
 	void event_selected_(int _nIndex);
 	void set_restore_enabled_(bool _bEnabled);
+	int widest_row_(HWND _hList) const;
 	void update_columns_();
 	std::wstring format_time_(std::int64_t _nEpochUs) const;
 	std::wstring event_text_(const pynote::core::domain::S_EDIT_EVENT& _Event) const;
@@ -197,6 +198,8 @@ private:
 	HBRUSH m_hWindowBrush{ nullptr };
 	HBRUSH m_hBaseBrush{ nullptr };
 	UINT m_nDpi{ 96 };
+	int m_nEventsWidest{ 0 };		// 현재 글꼴로 잰 가장 긴 행 너비
+	int m_nRevisionsWidest{ 0 };
 
 	pynote::core::application::C_HISTORY_SERVICE* m_pService{ nullptr };
 	pynote::core::storage::C_DATABASE* m_pDatabase{ nullptr };

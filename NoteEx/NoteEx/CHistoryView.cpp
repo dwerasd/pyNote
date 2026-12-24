@@ -1,4 +1,5 @@
 ﻿#include "CHistoryView.h"
+#include "CThreadModalGuard.h"
 
 #include <commctrl.h>
 #include <richedit.h>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #pragma comment(lib, "comctl32")
@@ -54,6 +56,9 @@ namespace
 	constexpr int ROW_DIP = 24;
 	// QTextBrowser 탭 정지 80px = 1200 twips.
 	constexpr LONG TAB_STOP_TWIPS = 1200;
+	// 다른 프로세스가 클립보드를 잠깐 쥔 경우의 재시도(CCardList 와 같은 값).
+	constexpr int CLIPBOARD_ATTEMPTS = 20;
+	constexpr DWORD CLIPBOARD_RETRY_MS = 10;
 
 	// 원본 _line_html / _character_html 의 고정색이다. 팔레트와 무관하다.
 	constexpr COLORREF DELETE_BACK = RGB(0xff, 0xd7, 0xd5);
@@ -200,7 +205,13 @@ namespace
 
 	void copy_to_clipboard(HWND _hOwner, const std::wstring& _sText)
 	{
-		if (!::OpenClipboard(_hOwner)) { return; }
+		bool bOpen = false;
+		for (int nAttempt = 0; nAttempt < CLIPBOARD_ATTEMPTS && !bOpen; ++nAttempt)
+		{
+			bOpen = ::OpenClipboard(_hOwner) != FALSE;
+			if (!bOpen) { ::Sleep(CLIPBOARD_RETRY_MS); }
+		}
+		if (!bOpen) { return; }
 		::EmptyClipboard();
 		const SIZE_T nBytes = (_sText.size() + 1) * sizeof(wchar_t);
 		if (HGLOBAL hText = ::GlobalAlloc(GMEM_MOVEABLE, nBytes))
@@ -216,15 +227,31 @@ namespace
 		::CloseClipboard();
 	}
 
+	// Esc 훅이 답할 확인 상자다. 훅을 건 뒤 처음 생기는 대화 상자를 기록한다.
+	thread_local HWND t_hConfirmBox = nullptr;
+
+	LRESULT CALLBACK remember_confirm_box(int _nCode, WPARAM _wParam, LPARAM _lParam)
+	{
+		if (_nCode == HCBT_CREATEWND && !t_hConfirmBox)
+		{
+			const HWND hWnd = reinterpret_cast<HWND>(_wParam);
+			wchar_t szClass[16]{};
+			::GetClassNameW(hWnd, szClass, 16);
+			if (std::wstring_view(szClass) == L"#32770") { t_hConfirmBox = hWnd; }
+		}
+		return(::CallNextHookEx(nullptr, _nCode, _wParam, _lParam));
+	}
+
 	// MB_YESNO 는 Esc 를 무시한다. 원본 QMessageBox 는 Esc 를 [아니오]로 닫는다.
 	LRESULT CALLBACK escape_answers_no(int _nCode, WPARAM _wParam, LPARAM _lParam)
 	{
 		if (_nCode == MSGF_DIALOGBOX)
 		{
 			const auto* pMessage = reinterpret_cast<const MSG*>(_lParam);
-			if (pMessage->message == WM_KEYDOWN && pMessage->wParam == VK_ESCAPE)
+			if (pMessage->message == WM_KEYDOWN && pMessage->wParam == VK_ESCAPE && t_hConfirmBox &&
+				::GetAncestor(pMessage->hwnd, GA_ROOT) == t_hConfirmBox)
 			{
-				::PostMessageW(::GetAncestor(pMessage->hwnd, GA_ROOT), WM_COMMAND, IDNO, 0);
+				::PostMessageW(t_hConfirmBox, WM_COMMAND, IDNO, 0);
 				return(1);
 			}
 		}
@@ -253,11 +280,17 @@ S_HISTORY_PALETTE SystemHistoryPalette() noexcept
 std::function<bool(HWND, const std::wstring&, const std::wstring&)> MakeHistoryRestoreConfirm()
 {
 	return([](HWND _hOwner, const std::wstring& _sTitle, const std::wstring& _sText) {
-		const HHOOK hHook = ::SetWindowsHookExW(WH_MSGFILTER, &escape_answers_no, nullptr,
+		const C_THREAD_MODAL_GUARD Guard(_hOwner);
+		const HWND hOuterBox = std::exchange(t_hConfirmBox, nullptr);
+		const HHOOK hRemember = ::SetWindowsHookExW(WH_CBT, &remember_confirm_box, nullptr,
+			::GetCurrentThreadId());
+		const HHOOK hEscape = ::SetWindowsHookExW(WH_MSGFILTER, &escape_answers_no, nullptr,
 			::GetCurrentThreadId());
 		const int nChoice = ::MessageBoxW(_hOwner, _sText.c_str(), _sTitle.c_str(),
 			MB_YESNO | MB_ICONQUESTION);
-		if (hHook) { ::UnhookWindowsHookEx(hHook); }
+		if (hEscape) { ::UnhookWindowsHookEx(hEscape); }
+		if (hRemember) { ::UnhookWindowsHookEx(hRemember); }
+		t_hConfirmBox = hOuterBox;
 		return(nChoice == IDYES);
 	});
 }
@@ -265,6 +298,7 @@ std::function<bool(HWND, const std::wstring&, const std::wstring&)> MakeHistoryR
 std::function<void(HWND, const std::wstring&, const std::wstring&)> MakeHistoryFailureNotice()
 {
 	return([](HWND _hOwner, const std::wstring& _sTitle, const std::wstring& _sText) {
+		const C_THREAD_MODAL_GUARD Guard(_hOwner);
 		::MessageBoxW(_hOwner, _sText.c_str(), _sTitle.c_str(), MB_OK | MB_ICONERROR);
 	});
 }
@@ -503,6 +537,7 @@ bool C_HISTORY_VIEW::SetDocument(const std::string& _sDocumentId)
 		insert_item(m_hEvents, static_cast<int>(i), this->event_text_(m_Events[i]));
 	}
 	m_bSuppress = false;
+	m_nEventsWidest = this->widest_row_(m_hEvents);
 	this->update_columns_();
 	return(true);
 }
@@ -531,6 +566,7 @@ bool C_HISTORY_VIEW::SetCard(const std::string& _sCardId)
 	}
 	m_bSuppress = false;
 	this->apply_selection_();
+	m_nRevisionsWidest = this->widest_row_(m_hRevisions);
 	this->update_columns_();
 	return(true);
 }
@@ -551,7 +587,8 @@ void C_HISTORY_VIEW::ShowSaveConflict(const app::S_SAVE_CONFLICT& _Conflict)
 {
 	if (!m_hWnd) { return; }
 	this->flush_selection_();
-	if (m_sCardId != std::optional<std::string>(_Conflict.sCardId)) { this->SetCard(_Conflict.sCardId); }
+	// 원본은 카드 조회가 던지면 화면을 더 바꾸지 않는다.
+	if (m_sCardId != std::optional<std::string>(_Conflict.sCardId) && !this->SetCard(_Conflict.sCardId)) { return; }
 	this->SetActiveTab(TAB_REVISIONS);
 	m_bNoticeVisible = true;
 	::ShowWindow(m_hNotice, SW_SHOW);
@@ -595,7 +632,8 @@ bool C_HISTORY_VIEW::RestoreSelected(app::S_RESTORE_RESULT* _pOut, std::wstring*
 	m_bNoticeVisible = false;
 	::ShowWindow(m_hNotice, SW_HIDE);
 	this->layout_();
-	this->Refresh();
+	// 원본은 갱신이 던지면 card_restored 를 내지 않고 복구 실패를 알린다(커밋은 남는다).
+	if (!this->Refresh()) { return(fail(this->database_error_())); }
 	if (_pOut) { *_pOut = Result; }
 	if (const CardRestored Callback = m_CardRestored) { Callback(Result.Card); }
 	return(true);
@@ -793,6 +831,17 @@ void C_HISTORY_VIEW::show_diff_(const domain::S_TEXT_DIFF& _Diff)
 			break;
 		}
 	}
+	// 원본 <pre> 해석은 마지막 줄바꿈 하나를 버린다. 색 구간 안에 든 줄바꿈은 남는다.
+	if (!_Diff.Lines.empty())
+	{
+		const domain::S_LINE_DIFF& Last = _Diff.Lines.back();
+		const std::string& sLast = Last.eTag == domain::E_DIFF_TAG::Delete ? Last.sBefore : Last.sAfter;
+		if (sLast.ends_with('\n') && !sText.empty() &&
+			(Content.Spans.empty() || Content.Spans.back().nEnd != position()))
+		{
+			sText.pop_back();
+		}
+	}
 	this->set_diff_(std::move(Content));
 }
 
@@ -872,8 +921,8 @@ void C_HISTORY_VIEW::render_(HWND _hRich, const S_RENDER& _Content, HWND _hHint)
 	SETTEXTEX Set{ ST_DEFAULT, 1200 };
 	// 앞 내용의 서식을 물려받지 않도록 먼저 비운다.
 	::SendMessageW(_hRich, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&Set), reinterpret_cast<LPARAM>(L""));
-	::SendMessageW(_hRich, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&Set),
-		reinterpret_cast<LPARAM>(_Content.sText.c_str()));
+	// EM_SETTEXTEX 는 "{\rtf" 로 시작하는 본문을 RTF 로 읽는다 - 본문은 글자 그대로 넣는다.
+	::SetWindowTextW(_hRich, _Content.sText.c_str());
 
 	CHARFORMAT2W Format{};
 	Format.cbSize = sizeof(Format);
@@ -924,6 +973,9 @@ void C_HISTORY_VIEW::apply_fonts_()
 	}
 	if (m_hFont) { ::DeleteObject(m_hFont); }
 	m_hFont = hFont;
+	// 행 너비는 글꼴을 따른다. 크기 변경(layout_)은 이 값만 쓴다.
+	m_nEventsWidest = this->widest_row_(m_hEvents);
+	m_nRevisionsWidest = this->widest_row_(m_hRevisions);
 
 	const LONG nHeight = Metrics.lfMessageFont.lfHeight;
 	// 원본의 본문 글꼴은 앱 글꼴(메시지 글꼴)이고, 차이 보기의 "monospace" 는 Windows 에 없는
@@ -961,8 +1013,18 @@ void C_HISTORY_VIEW::apply_colors_()
 	{
 		::SendMessageW(hRich, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(m_Palette.nBase));
 	}
-	this->render_(m_hPreview, m_Preview, m_hPreviewHint);
-	this->render_(m_hDiff, m_Diff, m_hDiffHint);
+	// 색·글꼴만 다시 입히는 것이라 읽던 자리와 선택은 그대로 둔다. 새 본문은 맨 위에서 시작한다.
+	for (const auto& [hRich, pContent, hHint] : { std::tuple(m_hPreview, &m_Preview, m_hPreviewHint),
+		std::tuple(m_hDiff, &m_Diff, m_hDiffHint) })
+	{
+		CHARRANGE Selection{};
+		::SendMessageW(hRich, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&Selection));
+		POINT Scroll{};
+		::SendMessageW(hRich, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&Scroll));
+		this->render_(hRich, *pContent, hHint);
+		::SendMessageW(hRich, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&Selection));
+		::SendMessageW(hRich, EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&Scroll));
+	}
 	::RedrawWindow(m_hWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -1060,20 +1122,27 @@ bool C_HISTORY_VIEW::PreTranslateMessage(MSG* _pMessage)
 	return(false);
 }
 
+// 모든 행을 재므로 내용이나 글꼴이 바뀔 때만 부른다.
+int C_HISTORY_VIEW::widest_row_(HWND _hList) const
+{
+	int nWidest = 0;
+	const int nCount = ListView_GetItemCount(_hList);
+	for (int i = 0; i < nCount; ++i)
+	{
+		const std::wstring sText = item_text(_hList, i);
+		nWidest = (std::max)(nWidest, static_cast<int>(::SendMessageW(_hList, LVM_GETSTRINGWIDTHW, 0,
+			reinterpret_cast<LPARAM>(sText.c_str()))));
+	}
+	return(nWidest);
+}
+
 void C_HISTORY_VIEW::update_columns_()
 {
-	for (const HWND hList : { m_hEvents, m_hRevisions })
+	for (const auto& [hList, nWidest] : { std::pair(m_hEvents, m_nEventsWidest),
+		std::pair(m_hRevisions, m_nRevisionsWidest) })
 	{
 		RECT Client{};
 		::GetClientRect(hList, &Client);
-		int nWidest = 0;
-		const int nCount = ListView_GetItemCount(hList);
-		for (int i = 0; i < nCount; ++i)
-		{
-			const std::wstring sText = item_text(hList, i);
-			nWidest = (std::max)(nWidest, static_cast<int>(::SendMessageW(hList, LVM_GETSTRINGWIDTHW, 0,
-				reinterpret_cast<LPARAM>(sText.c_str()))));
-		}
 		ListView_SetColumnWidth(hList, 0,
 			(std::max)(nWidest + ::MulDiv(16, static_cast<int>(m_nDpi), 96), static_cast<int>(Client.right)));
 	}

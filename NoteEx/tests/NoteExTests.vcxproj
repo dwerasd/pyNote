@@ -89,6 +89,7 @@
 	<ClInclude Include="..\NoteEx\CDocumentPage.h" />
 	<ClInclude Include="..\NoteEx\CSearchDialog.h" />
 	<ClInclude Include="..\NoteEx\CHistoryView.h" />
+	<ClInclude Include="..\NoteEx\CThreadModalGuard.h" />
 	<ClInclude Include="..\NoteEx\CImportDialog.h" />
 	<ClInclude Include="..\NoteEx\CTextEditor.h" />
   </ItemGroup>
