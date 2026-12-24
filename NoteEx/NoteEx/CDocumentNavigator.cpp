@@ -1,4 +1,5 @@
 ﻿#include "CDocumentNavigator.h"
+#include "CThreadModalGuard.h"
 
 // windows.h 의 CreateEvent 매크로가 repositories.h 의 멤버 이름을 바꾸기 전에 걷는다
 // (CDocumentPage.cpp 와 같은 순서 계약).
@@ -84,41 +85,6 @@ namespace
 	}
 
 	// ---- 제품용 모달 대화상자 --------------------------------------------------------------
-
-	// Qt 의 모달 대화상자는 앱 전체를 막는다. 소유 창은 DialogBox/MessageBox 가 막으므로
-	// 같은 스레드의 나머지 최상위 창만 잠갔다가 되돌린다.
-	class C_APP_MODAL_SCOPE
-	{
-	public:
-		explicit C_APP_MODAL_SCOPE(HWND _hOwner) : m_hOwner(_hOwner)
-		{
-			::EnumThreadWindows(::GetCurrentThreadId(), &C_APP_MODAL_SCOPE::collect_,
-				reinterpret_cast<LPARAM>(this));
-			for (const HWND hWindow : m_Disabled) { ::EnableWindow(hWindow, FALSE); }
-		}
-		~C_APP_MODAL_SCOPE()
-		{
-			for (const HWND hWindow : m_Disabled)
-			{
-				if (::IsWindow(hWindow)) { ::EnableWindow(hWindow, TRUE); }
-			}
-		}
-		C_APP_MODAL_SCOPE(const C_APP_MODAL_SCOPE&) = delete;
-		C_APP_MODAL_SCOPE& operator=(const C_APP_MODAL_SCOPE&) = delete;
-
-	private:
-		static BOOL CALLBACK collect_(HWND _hWnd, LPARAM _lParam)
-		{
-			auto* pScope = reinterpret_cast<C_APP_MODAL_SCOPE*>(_lParam);
-			if (_hWnd != pScope->m_hOwner && ::IsWindowVisible(_hWnd) && ::IsWindowEnabled(_hWnd))
-			{
-				pScope->m_Disabled.push_back(_hWnd);
-			}
-			return(TRUE);
-		}
-		HWND m_hOwner{ nullptr };
-		std::vector<HWND> m_Disabled;
-	};
 
 	// 리소스 파일 없이 만드는 DLGTEMPLATE 다. 항목은 DWORD 경계에 놓인다.
 	class C_DIALOG_TEMPLATE
@@ -320,7 +286,7 @@ pynote::shell::S_DOCUMENT_PROMPTS pynote::shell::MakeWin32DocumentPrompts(HINSTA
 		Template.Item(BS_PUSHBUTTON | WS_TABSTOP, 163, 41, 50, 14, IDCANCEL, ATOM_BUTTON, L"Cancel");
 		S_INPUT_PROMPT Prompt{ _sLabel, _sInitial, {} };
 		const HWND hOwner = root_of(_hOwner);
-		const C_APP_MODAL_SCOPE Modal(hOwner);
+		const C_THREAD_MODAL_GUARD Modal(hOwner);
 		if (::DialogBoxIndirectParamW(_hInstance, Template.Get(), hOwner, &input_prompt_procedure,
 			reinterpret_cast<LPARAM>(&Prompt)) != IDOK)
 		{
@@ -337,7 +303,7 @@ pynote::shell::S_DOCUMENT_PROMPTS pynote::shell::MakeWin32DocumentPrompts(HINSTA
 		Template.Item(BS_PUSHBUTTON | WS_TABSTOP, 148, 49, 50, 14, IDYES, ATOM_BUTTON, L"&Yes");
 		Template.Item(BS_DEFPUSHBUTTON | WS_TABSTOP, 203, 49, 50, 14, IDNO, ATOM_BUTTON, L"&No");
 		const HWND hOwner = root_of(_hOwner);
-		const C_APP_MODAL_SCOPE Modal(hOwner);
+		const C_THREAD_MODAL_GUARD Modal(hOwner);
 		return(::DialogBoxIndirectParamW(_hInstance, Template.Get(), hOwner, &confirm_prompt_procedure,
 			reinterpret_cast<LPARAM>(_sText.c_str())) == IDYES);
 	};
@@ -345,7 +311,7 @@ pynote::shell::S_DOCUMENT_PROMPTS pynote::shell::MakeWin32DocumentPrompts(HINSTA
 		const std::wstring& _sText)
 	{
 		const HWND hOwner = root_of(_hOwner);
-		const C_APP_MODAL_SCOPE Modal(hOwner);
+		const C_THREAD_MODAL_GUARD Modal(hOwner);
 		t_hMessageHook = ::SetWindowsHookExW(WH_CBT, &message_box_hook, nullptr, ::GetCurrentThreadId());
 		::MessageBoxW(hOwner, _sText.c_str(), _sTitle.c_str(),
 			MB_OK | (_eKind == E_DOCUMENT_MESSAGE::Warning ? MB_ICONWARNING : MB_ICONERROR));
@@ -385,8 +351,10 @@ struct C_DOCUMENT_NAVIGATOR::S_STATE
 	app::E_DOCUMENT_VIEW eView{ app::E_DOCUMENT_VIEW::Active };
 	// Qt 의 current 항목이다. 선택 표시 없이도 있을 수 있다(초점을 받으면 첫 행).
 	int nCurrent{ -1 };
-	// 마지막 왼쪽 누름이 닿은 문서다(Qt 의 pressedIndex). 두 번 누름은 이 문서만 연다.
+	// 마지막 마우스 누름이 닿은 문서다(Qt 의 pressedIndex). 두 번 누름은 이 문서만 연다.
 	std::string sPressedId;
+	// 마우스 누름이 목록에 초점을 주는 동안이다. 이때의 WM_SETFOCUS 는 current 를 만들지 않는다.
+	bool bPointerFocus{ false };
 	std::uint64_t nGeneration{ 0 };
 	bool bViewCancelled{ false };
 	int nTooltipRow{ -1 };
@@ -1006,7 +974,29 @@ struct C_DOCUMENT_NAVIGATOR::S_STATE
 	{
 		const int nRow = this->row_at(_lParam);
 		sPressedId = nRow >= 0 ? Summaries[static_cast<std::size_t>(nRow)].Document.sId : std::string{};
-		return(this->press_without_scroll(_wParam, _lParam));
+		// 보낸 메시지나 창을 다시 활성화한 누름은 키 상태로 마우스를 알 수 없어 따로 표시한다.
+		bPointerFocus = true;
+		const LRESULT nResult = this->press_without_scroll(_wParam, _lParam);
+		bPointerFocus = false;
+		return(nResult);
+	}
+
+	// Qt 목록은 오른쪽·가운데 누름도 항목을 선택한다. 컨텍스트 메뉴는 원본에 없다.
+	void press_other(LPARAM _lParam)
+	{
+		// 선택이 목록을 밀 수 있으므로 누른 행을 먼저 정하고 맨 위 행을 되돌린다.
+		const int nRow = this->row_at(_lParam);
+		sPressedId = nRow >= 0 ? Summaries[static_cast<std::size_t>(nRow)].Document.sId : std::string{};
+		const LRESULT nTop = ::SendMessageW(hList, LB_GETTOPINDEX, 0, 0);
+		bPointerFocus = true;
+		::SetFocus(hList);
+		bPointerFocus = false;
+		if (nRow >= 0)
+		{
+			nCurrent = nRow;
+			::SendMessageW(hList, LB_SETCURSEL, static_cast<WPARAM>(nRow), 0);
+		}
+		::SendMessageW(hList, LB_SETTOPINDEX, static_cast<WPARAM>(nTop), 0);
 	}
 
 	static bool is_move_key(WPARAM _nKey)
@@ -1023,27 +1013,28 @@ struct C_DOCUMENT_NAVIGATOR::S_STATE
 		{
 			const LRESULT nResult = ::DefSubclassProc(hList, _uMessage, _wParam, _lParam);
 			// Qt 는 마우스가 아닌 경로로 초점을 받으면 current 가 없을 때 첫 행을 선택 표시 없이 잡는다.
-			if (nCurrent < 0 && !Summaries.empty() && ::GetKeyState(VK_LBUTTON) >= 0)
+			if (!bPointerFocus && nCurrent < 0 && !Summaries.empty() && ::GetKeyState(VK_LBUTTON) >= 0)
 			{
 				nCurrent = 0;
+				// 캐럿을 옮기면 LISTBOX 가 그 행까지 민다. 원본은 스크롤 위치를 지킨다.
+				const LRESULT nTop = ::SendMessageW(hList, LB_GETTOPINDEX, 0, 0);
 				::SendMessageW(hList, LB_SETCARETINDEX, 0, FALSE);
+				::SendMessageW(hList, LB_SETTOPINDEX, static_cast<WPARAM>(nTop), 0);
 			}
 			if (Host.Focus) { Host.Focus(hList); }
 			return(nResult);
 		}
 		case WM_RBUTTONDOWN:
+		case WM_MBUTTONDOWN:
+			this->press_other(_lParam);
+			return(0);
+		case WM_RBUTTONDBLCLK:
+		case WM_MBUTTONDBLCLK:
 		{
-			// Qt 목록은 오른쪽 누름도 항목을 선택한다. 컨텍스트 메뉴는 원본에 없다.
-			// 초점 처리와 선택이 목록을 밀 수 있으므로 누른 행을 먼저 정하고 맨 위 행을 되돌린다.
-			const int nRow = this->row_at(_lParam);
-			const LRESULT nTop = ::SendMessageW(hList, LB_GETTOPINDEX, 0, 0);
-			::SetFocus(hList);
-			if (nRow >= 0)
-			{
-				nCurrent = nRow;
-				::SendMessageW(hList, LB_SETCURSEL, static_cast<WPARAM>(nRow), 0);
-			}
-			::SendMessageW(hList, LB_SETTOPINDEX, static_cast<WPARAM>(nTop), 0);
+			if (!this->is_pressed_row(this->row_at(_lParam))) { this->press_other(_lParam); return(0); }
+			// 원본 itemActivated 는 왼쪽 단추만 낸다. 다른 단추는 itemDoubleClicked 한 번이다.
+			const std::string sDocumentId = sPressedId;
+			if (Events.OpenRequested) { Events.OpenRequested(sDocumentId); }
 			return(0);
 		}
 		case WM_LBUTTONDOWN:
@@ -1068,6 +1059,8 @@ struct C_DOCUMENT_NAVIGATOR::S_STATE
 			break;
 		case WM_KEYDOWN:
 		{
+			// 원본 목록은 좌우 키에 반응하지 않는다. LISTBOX 는 가로로 밀 것이 없으면 위아래 키처럼 다룬다.
+			if (_wParam == VK_LEFT || _wParam == VK_RIGHT) { return(0); }
 			// Qt 는 선택 표시 없는 current 에서 이동한다. LISTBOX 는 선택이 없으면 첫 행을 고르므로
 			// current 를 먼저 선택해 두고, 움직이지 않았으면 원본처럼 선택을 남기지 않는다.
 			if (!is_move_key(_wParam) || nCurrent < 0 || ::SendMessageW(hList, LB_GETCURSEL, 0, 0) >= 0) { break; }

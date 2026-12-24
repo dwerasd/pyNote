@@ -188,9 +188,14 @@ bool C_DOCUMENT_LIST_DIALOG::is_push_button_(HWND _hWnd) const
 // QDialog::keyPressEvent 의 대응이다.
 void C_DOCUMENT_LIST_DIALOG::on_key_(HWND _hFrom, UINT _nKey)
 {
-	if (_nKey == VK_ESCAPE) { this->Hide(); return; }
 	const bool bControl = ::GetKeyState(VK_CONTROL) < 0;
 	const bool bShift = ::GetKeyState(VK_SHIFT) < 0;
+	// QDialog 는 조합 키가 없는 Escape 만 닫기로 본다.
+	if (_nKey == VK_ESCAPE)
+	{
+		if (!bControl && !bShift && ::GetKeyState(VK_MENU) >= 0) { this->Hide(); }
+		return;
+	}
 	// QWidget 은 Ctrl 이 눌린 Tab 으로 초점을 옮기지 않는다.
 	if (_nKey == VK_TAB)
 	{

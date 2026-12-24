@@ -1613,3 +1613,289 @@ TEST_CASE("제품용 문서 대화상자는 소유 창 가운데에 뜨고 작�
 		CHECK(Dialog.top >= Work.top);
 	}
 }
+
+namespace
+{
+	// 마지막 행 아래의 빈 곳이다.
+	LPARAM blank_point(HWND _hList)
+	{
+		const LRESULT nCount = send_message(_hList, LB_GETCOUNT, 0, 0);
+		REQUIRE(nCount > 0);
+		RECT Last{};
+		REQUIRE(send_message(_hList, LB_GETITEMRECT, static_cast<WPARAM>(nCount - 1),
+			reinterpret_cast<LPARAM>(&Last)) != LB_ERR);
+		RECT Client{};
+		::GetClientRect(_hList, &Client);
+		REQUIRE(Last.bottom + 4 < Client.bottom);
+		return(MAKELPARAM(8, Last.bottom + 3));
+	}
+
+	// 단추 메시지는 누름, 뗌, 두 번 누름 순서로 번호가 이어진다.
+	void click_with(HWND _hList, UINT _nDown, LPARAM _lPoint)
+	{
+		send_message(_hList, _nDown, 0, _lPoint);
+		send_message(_hList, _nDown + 1, 0, _lPoint);
+	}
+
+	void double_click_with(HWND _hList, UINT _nDown, LPARAM _lPoint)
+	{
+		click_with(_hList, _nDown, _lPoint);
+		send_message(_hList, _nDown + 2, 0, _lPoint);
+		send_message(_hList, _nDown + 1, 0, _lPoint);
+	}
+
+	// 대상이 없으면 어떤 문서 명령도 일어나지 않아야 한다. 완전 삭제를 가장 먼저 누른다.
+	void require_no_target(C_FIXTURE& _Fixture, C_DOCUMENT_LIST_DIALOG& _Dialog)
+	{
+		C_DOCUMENT_NAVIGATOR& Navigator = _Dialog.Navigator();
+		const std::string sBefore = _Fixture.Dump();
+		_Fixture.m_Events.clear();
+		_Fixture.m_Inputs.clear();
+		CHECK_FALSE(Navigator.CurrentDocumentId().has_value());
+		CHECK(cursel(Navigator.ListHwnd()) == LB_ERR);
+		for (const UINT nId : { shell::IDC_NAVIGATOR_PURGE, shell::IDC_NAVIGATOR_TRASH,
+			shell::IDC_NAVIGATOR_ARCHIVE, shell::IDC_NAVIGATOR_RESTORE, shell::IDC_NAVIGATOR_RENAME })
+		{
+			press(Navigator, nId);
+		}
+		_Dialog.RequestOpenInNewWindow();
+		CHECK_FALSE(Navigator.ActivateCurrent());
+		CHECK(_Fixture.m_Events.empty());
+		CHECK(_Fixture.m_Inputs.empty());
+		CHECK(_Fixture.Dump() == sBefore);
+	}
+}
+
+TEST_CASE("강조가 없을 때 빈 곳을 누르면 명령 대상이 생기지 않는다", "[w7-document-navigator]")
+{
+	for (const V eView : { V::Active, V::Trashed })
+	{
+		for (const UINT nDown : { WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN })
+		{
+			CAPTURE(static_cast<int>(eView), nDown);
+			C_FIXTURE Fixture;
+			const std::string sId = Fixture.Seed("only");
+			C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+			Dialog.Open();
+			C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+			if (eView == V::Trashed) { REQUIRE(Navigator.TrashDocument(sId).bOk); }
+			Navigator.SetView(eView);
+			const HWND hList = Navigator.ListHwnd();
+			::SetFocus(Navigator.SearchHwnd());
+			REQUIRE_FALSE(Navigator.CurrentDocumentId().has_value());
+
+			click_with(hList, nDown, blank_point(hList));
+
+			CHECK(::GetFocus() == hList);
+			require_no_target(Fixture, Dialog);
+			// 누름이 아닌 두 번 누름의 둘째 누름도 같다.
+			::SetFocus(Navigator.SearchHwnd());
+			send_message(hList, nDown + 2, 0, blank_point(hList));
+			send_message(hList, nDown + 1, 0, blank_point(hList));
+			require_no_target(Fixture, Dialog);
+		}
+	}
+}
+
+TEST_CASE("창을 다시 활성화하는 빈 곳 누름은 두 처리 순서 모두 원본과 같은 대상을 남긴다", "[w7-document-navigator]")
+{
+	for (const UINT nDown : { WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN })
+	{
+		for (const bool bListRemembered : { false, true })
+		{
+			for (const bool bFocusFirst : { false, true })
+			{
+				CAPTURE(nDown, bListRemembered, bFocusFirst);
+				C_FIXTURE Fixture;
+				const std::string sId = Fixture.Seed("only");
+				C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+				Dialog.Open();
+				C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+				REQUIRE(Navigator.TrashDocument(sId).bOk);
+				Navigator.SetView(V::Trashed);
+				const HWND hList = Navigator.ListHwnd();
+				::SetFocus(Navigator.SearchHwnd());
+				if (bListRemembered) { click_with(hList, WM_LBUTTONDOWN, blank_point(hList)); }
+				REQUIRE_FALSE(Navigator.CurrentDocumentId().has_value());
+				::SetFocus(nullptr);
+
+				// 대화상자의 WM_SETFOCUS 가 기억한 자식에 초점을 되돌린다.
+				if (bFocusFirst) { send_message(Dialog.Hwnd(), WM_SETFOCUS, 0, 0); }
+				click_with(hList, nDown, blank_point(hList));
+				if (!bFocusFirst) { send_message(Dialog.Hwnd(), WM_SETFOCUS, 0, 0); }
+
+				REQUIRE(::GetFocus() == hList);
+				if (bListRemembered && bFocusFirst)
+				{
+					// 원본도 목록이 활성화로 초점을 되받으면 첫 행이 current 이고 빈 곳 누름이 지우지 않는다
+					// (probes/par2_navifix2_qt.py 의 C).
+					CHECK(Navigator.CurrentDocumentId() == sId);
+					CHECK(cursel(hList) == LB_ERR);
+				}
+				else { require_no_target(Fixture, Dialog); }
+			}
+		}
+	}
+}
+
+TEST_CASE("Tab 으로 잡은 current 는 빈 곳 누름 뒤에도 원본처럼 남는다", "[w7-document-navigator]")
+{
+	for (const UINT nDown : { WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN })
+	{
+		CAPTURE(nDown);
+		C_FIXTURE Fixture;
+		const std::string sId = Fixture.Seed("only");
+		C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+		Dialog.Open();
+		C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+		const HWND hList = Navigator.ListHwnd();
+		::SetFocus(Navigator.ViewHwnd());
+		key(Navigator.ViewHwnd(), VK_TAB);
+		REQUIRE(::GetFocus() == hList);
+
+		click_with(hList, nDown, blank_point(hList));
+
+		CHECK(Navigator.CurrentDocumentId() == sId);
+		CHECK(cursel(hList) == LB_ERR);
+	}
+}
+
+TEST_CASE("Tab 으로 초점을 받아도 스크롤한 목록의 맨 위 행은 그대로다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	for (int nIndex = 0; nIndex < 8; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	const Ids Visible = Navigator.VisibleDocumentIds();
+	::SetFocus(Navigator.ViewHwnd());
+	send_message(hList, LB_SETTOPINDEX, 3, 0);
+	REQUIRE(top_index(hList) == 3);
+
+	key(Navigator.ViewHwnd(), VK_TAB);
+
+	REQUIRE(::GetFocus() == hList);
+	CHECK(top_index(hList) == 3);
+	CHECK(cursel(hList) == LB_ERR);
+	CHECK(Navigator.CurrentDocumentId() == Visible[0]);
+}
+
+TEST_CASE("좌우 키는 선택을 다른 문서로 옮기지 않는다", "[w7-document-navigator]")
+{
+	for (const bool bWide : { false, true })
+	{
+		CAPTURE(bWide);
+		C_FIXTURE Fixture;
+		for (int nIndex = 0; nIndex < 3; ++nIndex)
+		{
+			Fixture.Seed(bWide ? std::string(160, 'W') : "doc " + std::to_string(nIndex));
+		}
+		C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+		Dialog.Open();
+		C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+		const HWND hList = Navigator.ListHwnd();
+		const Ids Visible = Navigator.VisibleDocumentIds();
+		RECT Client{};
+		::GetClientRect(hList, &Client);
+		REQUIRE((send_message(hList, LB_GETHORIZONTALEXTENT, 0, 0) > Client.right) == bWide);
+		::SetFocus(Navigator.ViewHwnd());
+		key(Navigator.ViewHwnd(), VK_TAB);
+		REQUIRE(::GetFocus() == hList);
+
+		// 선택 없는 current 에서는 선택이 생기지 않는다.
+		for (const UINT nKey : { VK_RIGHT, VK_LEFT, VK_LEFT })
+		{
+			key(hList, nKey);
+			CHECK(cursel(hList) == LB_ERR);
+			CHECK(Navigator.CurrentDocumentId() == Visible[0]);
+		}
+
+		// 넘치는 목록에서도 원본은 선택도 가로 위치도 옮기지 않는다(probes/par2_navifix2_qt.py 의 M).
+		select_row(Navigator, 1);
+		for (const UINT nKey : { VK_RIGHT, VK_RIGHT, VK_LEFT, VK_LEFT, VK_LEFT })
+		{
+			key(hList, nKey);
+			CHECK(cursel(hList) == 1);
+			CHECK(::GetScrollPos(hList, SB_HORZ) == 0);
+		}
+		CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+	}
+}
+
+TEST_CASE("조합 키가 눌린 Escape 는 문서 목록 창을 닫지 않는다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Seed("only");
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const std::vector<HWND> Targets{ Navigator.SearchHwnd(), Navigator.ViewHwnd(), Navigator.ListHwnd(),
+		Navigator.ControlHwnd(shell::IDC_NAVIGATOR_NEW), Dialog.OpenNewHwnd() };
+	const std::vector<std::vector<int>> Chords{ { VK_SHIFT }, { VK_CONTROL }, { VK_MENU }, { VK_CONTROL, VK_SHIFT } };
+	for (const std::vector<int>& Chord : Chords)
+	{
+		for (const HWND hTarget : Targets)
+		{
+			CAPTURE(Chord, hTarget);
+			::SetFocus(hTarget);
+			{
+				std::deque<C_HELD_KEY> Held;
+				for (const int nKey : Chord) { Held.emplace_back(nKey); }
+				key(hTarget, VK_ESCAPE);
+				CHECK(Dialog.IsVisible());
+			}
+			// 뒤에 만든 것이 먼저 풀리지 않아도 다음 조합이 섞이지 않게 비운다.
+			BYTE State[256]{};
+			REQUIRE(::GetKeyboardState(State) != FALSE);
+			State[VK_SHIFT] = State[VK_CONTROL] = State[VK_MENU] = 0;
+			REQUIRE(::SetKeyboardState(State) != FALSE);
+			if (!Dialog.IsVisible()) { Dialog.Open(); }
+		}
+	}
+	for (const HWND hTarget : Targets)
+	{
+		CAPTURE(hTarget);
+		Dialog.Open();
+		::SetFocus(hTarget);
+		key(hTarget, VK_ESCAPE);
+		CHECK_FALSE(Dialog.IsVisible());
+	}
+}
+
+TEST_CASE("오른쪽과 가운데 단추는 행을 고르고 두 번 누름은 한 번만 연다", "[w7-document-navigator]")
+{
+	for (const UINT nDown : { WM_RBUTTONDOWN, WM_MBUTTONDOWN })
+	{
+		CAPTURE(nDown);
+		C_FIXTURE Fixture;
+		for (int nIndex = 0; nIndex < 4; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+		C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+		Dialog.Open();
+		C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+		const HWND hList = Navigator.ListHwnd();
+		const Ids Visible = Navigator.VisibleDocumentIds();
+		::SetFocus(Navigator.SearchHwnd());
+
+		// 한 번 누름은 고르기만 하고 일부만 보이는 행도 목록을 밀지 않는다.
+		click_with(hList, nDown, partly_visible_point(hList, 2));
+		CHECK(::GetFocus() == hList);
+		CHECK(cursel(hList) == 2);
+		CHECK(top_index(hList) == 0);
+		CHECK(Navigator.CurrentDocumentId() == Visible[2]);
+		CHECK(Fixture.m_Events.empty());
+
+		double_click_with(hList, nDown, row_point(hList, 1));
+		CHECK(Fixture.m_Events == Ids{ "open:" + Visible[1] });
+		CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+
+		// 누른 문서가 아닌 행의 두 번 누름은 새 누름이다.
+		Fixture.m_Events.clear();
+		click_with(hList, nDown, row_point(hList, 0));
+		send_message(hList, nDown + 2, 0, row_point(hList, 1));
+		send_message(hList, nDown + 1, 0, row_point(hList, 1));
+		CHECK(Fixture.m_Events.empty());
+		CHECK(cursel(hList) == 1);
+		CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+	}
+}
