@@ -577,13 +577,9 @@ bool C_MAIN::OpenDocumentLocal(const std::string& _sDocumentId)
 	return(bOpened);
 }
 
-// CEILING: 출처 필터에 가린 카드는 행이 없어 열지 못한다(원본은 연다). 페이지가 카드 id 로
-// 여는 진입점을 내면 이 두 단계를 그 호출로 바꾼다.
 bool C_MAIN::OpenCard(const std::string& _sCardId)
 {
-	if (m_bCleaned) { return(false); }
-	m_DocumentPage.FocusCardList();
-	return(m_DocumentPage.RevealCard(_sCardId) && m_DocumentPage.OpenSelectedCard());
+	return(!m_bCleaned && m_DocumentPage.OpenCard(_sCardId));
 }
 
 bool C_MAIN::ApproveDocumentLeave()

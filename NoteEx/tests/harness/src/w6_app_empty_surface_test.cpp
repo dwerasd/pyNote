@@ -528,6 +528,49 @@ TEST_CASE("PLAN-W6-0119 the mouse back button on an emptied card trashes it", "[
 	check_close_path(E_CLOSE_PATH::MouseBack);
 }
 
+// 대응 원본: tests/ui/test_editor_file_drop.py::test_existing_extended_whitespace_card_survives_reopen_then_clean_exit_deletes
+TEST_CASE("PLAN-W6-0036 an extended whitespace card survives a restart and a clean close trashes it", "[W6-app][PLAN-W6-0036]")
+{
+	const std::string sBody = "\v\f";
+	const std::string sCardId = "existing-whitespace-card";
+	// 서비스는 공백 본문을 거부한다 - 원본처럼 저장소에 바로 만든다.
+	C_SURFACE S({}, [&](C_APP_FIXTURE& _App, const std::string& _sDocumentId)
+		{
+			domain::S_NEW_CAPTURE_OPERATION Operation;
+			Operation.sId = "existing-whitespace-operation";
+			Operation.sDocumentId = _sDocumentId;
+			Operation.eSource = domain::E_CAPTURE_OPERATION_SOURCE::Typing;
+			Operation.eSplitPolicy = domain::E_SPLIT_POLICY::Keep;
+			Operation.nCreatedAtUs = 2000;
+			domain::S_NEW_CARD Card;
+			Card.sId = sCardId;
+			Card.sRevisionId = "existing-whitespace-revision";
+			Card.sEventId = "existing-whitespace-event";
+			Card.nPositionKey = 1024;
+			Card.sBody = sBody;
+			Card.eCardSource = domain::E_CARD_SOURCE::Typing;
+			Card.eEventSource = domain::E_EVENT_SOURCE::Typing;
+			Card.eRevisionSource = domain::E_REVISION_SOURCE::Edit;
+			Card.nCreatedAtUs = 2000;
+			_App.WithDatabase([&](storage::C_DATABASE&, storage::C_REPOSITORIES& _Repositories)
+				{
+					std::vector<domain::S_CARD> Created;
+					REQUIRE(_Repositories.CreateCards(Operation, { Card }, &Created) == storage::E_REPO_RESULT::Ok);
+				});
+		});
+	S.Restart();
+	REQUIRE(S.App.Card(sCardId).sBody == sBody);
+	REQUIRE_FALSE(S.Deleted(sCardId));
+
+	REQUIRE(S.Page().OpenCard(sCardId));
+	REQUIRE_FALSE(S.Page().HasDirtySession());
+	REQUIRE(S.Page().CloseEditor() != E_RESULT::Denied);
+
+	CHECK(S.Deleted(sCardId));
+	CHECK(S.App.Card(sCardId).sBody == sBody);
+	CHECK(S.DeleteEvents(sCardId) == 1);
+}
+
 // 대응 원본: tests/ui/test_single_editor_surface.py::test_quiet_detach_cleans_empty_card
 TEST_CASE("PLAN-W6-0121 a quiet detach trashes an emptied card", "[W6-app][PLAN-W6-0121]")
 {

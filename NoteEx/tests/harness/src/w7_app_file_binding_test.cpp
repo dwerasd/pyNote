@@ -436,6 +436,16 @@ TEST_CASE("opening an already bound path shows its card in the owning window", "
 	CHECK(card_in_editor(Owner) == sCardId);
 	command(Owner, IDM_BACK);
 
+	// 출처 필터에 가려 목록에 행이 없는 카드도 연다(원본 open_card 는 reveal_card 의 결과를 보지 않는다).
+	Owner.DocumentPage().SetSourceFilter(domain::E_CARD_SOURCE::Paste);
+	REQUIRE(Owner.DocumentPage().CardList().RowCount() == 0);
+	open_file(Fixture, Owner, Path);
+	CHECK(Owner.DocumentPage().HasSession());
+	CHECK(editor_text(Owner).starts_with(L"본문"));
+	CHECK(card_count(Fixture, sOwnerDocument) == 1);
+	command(Owner, IDM_BACK);
+	Owner.DocumentPage().SetSourceFilter(std::nullopt);
+
 	REQUIRE(Fixture.App().CreateMainWindow());
 	C_APP_FIXTURE::Pump();
 	C_MAIN& Other = Fixture.Window(1);
