@@ -7,6 +7,7 @@
 // 식별자를 잃는다(실측 C3861/C2039). 매크로가 repositories.h 의 CreateEvent 멤버 이름을
 // 바꾸지만 이 헤더를 읽는 TU 중 그 멤버를 부르는 것은 없다(종전 CApplication.cpp 와 같다).
 #include "CChangeBus.h"
+#include "CDocumentNavigator.h"
 #include "CDocumentPage.h"
 #include "CImportDialog.h"
 #include "pynote/core/application/card_service.h"
@@ -49,8 +50,10 @@ namespace pynote::core::application
 }
 namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 
+class C_DOCUMENT_LIST_DIALOG;
 class C_MAIN;
 class C_SEARCH_DIALOG;
+class C_SETTINGS_DIALOG;
 
 // 파일 대화상자 한 번의 요청이다(원본 QFileDialog.getSaveFileName · getOpenFileName).
 struct S_FILE_PICK
@@ -95,6 +98,12 @@ struct S_APPLICATION_SERVICES
 	std::function<UINT(HMENU, POINT)> TrackContextMenu;
 	std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> RunDrag;
 	std::function<void(HWND _hParent)> ShowAbout;
+	// 문서 목록의 제목 입력·확인·안내다. 항목이 비면 취소(아니요)로 본다.
+	pynote::shell::S_DOCUMENT_PROMPTS DocumentPrompts;
+	// 설정 창을 모달로 돌린다. 비면 설정 명령은 아무 일도 하지 않는다.
+	std::function<void(C_SETTINGS_DIALOG&, HINSTANCE, HWND)> RunSettingsDialog;
+	// 설정 창의 백업 폴더 선택기다. 비면 찾아보기는 아무 일도 하지 않는다.
+	std::function<std::optional<std::wstring>(HWND, const std::wstring&)> PickFolder;
 	// 초안 나이(원본 time.monotonic_ns)와 쓰기 지연(perf_counter_ns)을 재는 단조 시계다.
 	// 비면 steady_clock 이다. 시험은 자기 시계를 넣어 나이 압력을 만든다.
 	std::function<std::int64_t()> DraftAgeClockUs;
@@ -374,6 +383,9 @@ public:
 	HACCEL Accelerator() const noexcept;
 	void ShowSearchDialog(HWND _hOwner);
 	C_SEARCH_DIALOG& SearchDialog();
+	// 원본 _open_document_list 의 생성 절반이다 - 요청 창 소유의 목록 창을 만들고 신호를 잇는다.
+	bool InitializeDocumentList(
+		pynote::core::application::WINDOW_TOKEN _Requesting, C_DOCUMENT_LIST_DIALOG& _Dialog);
 	d2d::C_D2D_DEVICE& D2DDevice();
 	d2d::C_D2D_BRUSH_CACHE& BrushCache();
 	d2d::C_D2D_TEXT& TextEngine();

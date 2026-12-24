@@ -146,6 +146,11 @@ namespace pynote::harness
 		// 줄바꿈 선택의 답(참 = CRLF). 비면 취소다.
 		std::optional<bool> NewlineAnswer{ false };
 		int nNewlineAsks{ 0 };
+		// 설정 창 실행기가 받은 창이다. 비어 있으면 띄우지 않고 지나간다.
+		std::function<void(C_SETTINGS_DIALOG&, HINSTANCE, HWND)> OnRunSettings;
+		// 문서 목록 대화상자의 대답. 기본은 거절·취소다.
+		bool bDocumentConfirm{ false };
+		std::optional<std::wstring> DocumentInput;
 
 	private:
 		S_APPLICATION_SERVICES services_();

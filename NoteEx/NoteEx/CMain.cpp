@@ -3,6 +3,8 @@
 
 #include "CApplication.h"
 #include "CCardList.h"
+#include "CSettingsDialog.h"
+#include "CTextEditor.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/platform/win32_device_settings.h"
 
@@ -215,8 +217,10 @@ void C_MAIN::unsubscribe_change_bus_()
 // 원본 apply_document_change(main_window.py:543~564) + _remove_page_after_change(:584~601).
 void C_MAIN::on_document_changed_(const std::string& _sDocumentId)
 {
-	if (m_bCleaned || !m_pApplication || !m_sDocumentId) { return; }
-	if (*m_sDocumentId != _sDocumentId) { return; }
+	if (m_bCleaned || !m_pApplication) { return; }
+	// 원본은 어느 문서가 바뀌었든 만들어 둔 문서 목록을 먼저 다시 읽는다.
+	if (m_DocumentList.Hwnd()) { m_DocumentList.Refresh(); }
+	if (!m_sDocumentId || *m_sDocumentId != _sDocumentId) { return; }
 	const auto eChange = pynote::shell::ClassifyDocumentChange(
 		m_pApplication->Repositories(), _sDocumentId);
 	if (!eChange)
@@ -421,6 +425,18 @@ bool C_MAIN::open_page_()
 		pynote::shell::SyncMultiSelection(
 			m_pApplication->Settings(), m_hRuntimeMenu, m_DocumentPage);
 	}
+	// 편집면 글꼴·줄 간격도 영속값에서 시작한다(원본 apply_settings). 줄 바꿈은 저장하지 않고 새
+	// 페이지는 메뉴 체크와 무관하게 켜진 채 선다(원본 실측) - 편집기 객체를 다시 쓰므로 여기서 켠다.
+	{
+		const auto& Settings = m_pApplication->Settings();
+		std::wstring sFamily;
+		double dLineSpacing = 1.0;
+		static_cast<void>(Settings.GetString("editor/font_family", &sFamily));
+		if (!Settings.GetDouble("editor/line_spacing", &dLineSpacing)) { dLineSpacing = 1.0; }
+		m_DocumentPage.SetEditorDisplaySettings(
+			sFamily, Settings.GetInt("editor/font_size", 11), dLineSpacing);
+		m_DocumentPage.Editor().SetWrap(true);
+	}
 	// 카드 생성·저장 완료가 페이지 통지 콜백을 거쳐 앱 버스 발행으로 간다.
 	m_DocumentPage.SetChangeNotifier([this]() { this->on_page_content_changed_(); });
 	// 원본 _show_error(document_page.py) - 파일 드롭 실패는 이 창을 부모로 한 critical 상자다.
@@ -620,7 +636,7 @@ bool C_MAIN::Cleanup()
 	// 창은 파괴 전에 구독을 해제한다(PLAN-W3-0042).
 	this->unsubscribe_change_bus_();
 	const bool bPage = m_DocumentPage.Cleanup();
-	m_DocumentListShell.Destroy();
+	m_DocumentList.Destroy();
 	m_bD2DReady = false;
 	m_mainTarget.Shutdown();
 	if (m_hRuntimeMenu)
@@ -699,12 +715,10 @@ LRESULT C_MAIN::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_hStatus = ::CreateWindowExW(0, STATUSCLASSNAMEW, L"준비",
 		WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0,
 		this->m_hWnd, reinterpret_cast<HMENU>(IDC_MAIN_STATUS), m_hInst, nullptr);
-	if (!m_hStatus || !this->open_page_() ||
-		!m_DocumentListShell.Initialize(m_hInst, this->m_hWnd))
+	if (!m_hStatus || !this->open_page_())
 	{
 		return(-1);
 	}
-	m_DocumentListShell.Show();
 	this->subscribe_change_bus_();
 	this->update_title_();
 	this->update_status_();
@@ -846,9 +860,22 @@ LRESULT C_MAIN::OnNewDocument(WORD, WORD, HWND, BOOL&)
 	return(0);
 }
 
+// 원본 _open_document_list - 처음 열 때 만들고 열 때마다 표시 설정을 입힌 뒤 다시 읽어 띄운다.
 LRESULT C_MAIN::OnDocumentList(WORD, WORD, HWND, BOOL&)
 {
-	if (!m_bFocusMode) { m_DocumentListShell.Show(); }
+	if (!m_pApplication) { return(0); }
+	if (!m_DocumentList.Hwnd() && !m_pApplication->InitializeDocumentList(m_Token, m_DocumentList))
+	{
+		DBGPRINT(L"문서 목록 창을 만들지 못했습니다");
+		return(0);
+	}
+	std::wstring sFormat;
+	std::wstring sZone;
+	const auto& Settings = m_pApplication->Settings();
+	if (!Settings.GetString("display/time_format", &sFormat)) { sFormat = L"yyyy-MM-dd HH:mm"; }
+	if (!Settings.GetString("display/timezone", &sZone)) { sZone = L"system"; }
+	m_DocumentList.ApplyDisplaySettings(sFormat, sZone);
+	m_DocumentList.Open();
 	return(0);
 }
 
@@ -928,12 +955,79 @@ LRESULT C_MAIN::OnFocusMode(WORD, WORD, HWND, BOOL&)
 {
 	m_bFocusMode = !m_bFocusMode;
 	if (!pynote::shell::ApplyFocusMode(
-		this->m_hWnd, m_hRuntimeMenu, m_hStatus, m_DocumentListShell, m_bFocusMode))
+		this->m_hWnd, m_hRuntimeMenu, m_hStatus, m_DocumentList.Hwnd(), m_bFocusMode))
 	{
 		m_bFocusMode = !m_bFocusMode;
 		return(0);
 	}
 	this->layout_children();
+	return(0);
+}
+
+// 원본 _open_settings -> exec(). 저장하면 settings_applied 가 창이 닫히기 전에 이 창에 반영한다.
+LRESULT C_MAIN::OnSettings(WORD, WORD, HWND, BOOL&)
+{
+	if (!m_pApplication) { return(0); }
+	const S_APPLICATION_SERVICES& Services = m_pApplication->Services();
+	if (!Services.RunSettingsDialog) { return(0); }
+	pynote::shell::S_SETTINGS_DIALOG_PORTS Ports;
+	pynote::shell::BindDataPolicy(Ports, m_pApplication->Database());
+	Ports.PickFolder = Services.PickFolder;
+	Ports.ReportError = [](const std::wstring& _sMessage)
+	{
+		DBGPRINT(L"설정 창 오류: %s", _sMessage.c_str());
+	};
+	Ports.SettingsApplied = [this]() { this->apply_device_settings_(); };
+	C_SETTINGS_DIALOG Dialog(m_pApplication->Settings(), std::move(Ports));
+	Services.RunSettingsDialog(Dialog, m_hInst, this->m_hWnd);
+	return(0);
+}
+
+void C_MAIN::apply_device_settings_()
+{
+	if (m_bCleaned || !m_pApplication) { return; }
+	const auto& Settings = m_pApplication->Settings();
+	std::wstring sFormat;
+	std::wstring sZone;
+	if (m_DocumentList.Hwnd())
+	{
+		if (!Settings.GetString("display/time_format", &sFormat)) { sFormat = L"yyyy-MM-dd HH:mm"; }
+		if (!Settings.GetString("display/timezone", &sZone)) { sZone = L"system"; }
+		m_DocumentList.ApplyDisplaySettings(sFormat, sZone);
+	}
+	if (m_hRuntimeMenu)
+	{
+		pynote::shell::ApplyMultiSelectionMenuState(
+			m_hRuntimeMenu, pynote::shell::ReadMultiSelectionSetting(Settings));
+	}
+	if (!m_sDocumentId) { return; }
+
+	// 아래는 원본 DocumentPage.apply_settings(document_page.py:564~600)의 차례다.
+	const auto Policy = pynote::shell::LoadDataPolicy(m_pApplication->Database());
+	if (Policy) { m_DocumentPage.SetPreviewLineCount(Policy->nPreviewLines); }
+	m_DocumentPage.SetMultiSelectionEnabled(pynote::shell::ReadMultiSelectionSetting(Settings));
+	// 원본의 초안 조정자는 페이지마다 있고 여기는 앱에 하나다 - 저장하면 모든 창에 바로 먹는다.
+	if (Policy) { m_pApplication->DraftCoordinator().SetIdleMs(Policy->nDraftIdleMs); }
+	std::wstring sFamily;
+	double dLineSpacing = 1.0;
+	static_cast<void>(Settings.GetString("editor/font_family", &sFamily));
+	if (!Settings.GetDouble("editor/line_spacing", &dLineSpacing)) { dLineSpacing = 1.0; }
+	m_DocumentPage.SetEditorDisplaySettings(
+		sFamily, Settings.GetInt("editor/font_size", 11), dLineSpacing);
+	S_CARD_LIST_DISPLAY Display;
+	if (Settings.GetString("display/time_format", &sFormat) && !sFormat.empty()) { Display.sTimeFormat = sFormat; }
+	if (Settings.GetString("display/timezone", &sZone) && !sZone.empty()) { Display.sTimeZone = sZone; }
+	m_DocumentPage.SetDisplaySettings(Display);
+}
+
+// 원본 wrap_action(main_window.py:891~895) -> _set_editor_wrap. 저장하지 않는다.
+LRESULT C_MAIN::OnWrap(WORD, WORD, HWND, BOOL&)
+{
+	if (!m_hRuntimeMenu) { return(0); }
+	const bool bWrap =
+		(::GetMenuState(m_hRuntimeMenu, IDM_EDITOR_WRAP, MF_BYCOMMAND) & MF_CHECKED) == 0;
+	::CheckMenuItem(m_hRuntimeMenu, IDM_EDITOR_WRAP, MF_BYCOMMAND | (bWrap ? MF_CHECKED : MF_UNCHECKED));
+	if (m_sDocumentId) { m_DocumentPage.Editor().SetWrap(bWrap); }
 	return(0);
 }
 

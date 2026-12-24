@@ -292,6 +292,21 @@ namespace pynote::harness
 			++nNewlineAsks;
 			return(NewlineAnswer);
 		};
+		Services.RunSettingsDialog = [this](C_SETTINGS_DIALOG& _Dialog, HINSTANCE _hInstance, HWND _hOwner)
+		{
+			if (OnRunSettings) { OnRunSettings(_Dialog, _hInstance, _hOwner); }
+		};
+		Services.DocumentPrompts.ConfirmDefaultNo = [this](HWND, const std::wstring&, const std::wstring&)
+		{
+			return(bDocumentConfirm);
+		};
+		Services.DocumentPrompts.InputText = [this](HWND, const std::wstring&, const std::wstring&,
+			const std::wstring&) { return(DocumentInput); };
+		Services.DocumentPrompts.Message = [this](HWND _hParent, shell::E_DOCUMENT_MESSAGE,
+			const std::wstring& _sTitle, const std::wstring& _sText)
+		{
+			Messages.push_back({ _hParent, _sTitle, _sText, 0U });
+		};
 		return(Services);
 	}
 

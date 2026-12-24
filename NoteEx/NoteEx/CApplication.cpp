@@ -2,16 +2,20 @@
 #include "CApplication.h"
 
 #include "CChangeBus.h"
+#include "CDocumentListDialog.h"
 #include "CDocumentListShell.h"
 #include "CHistoryView.h"
 #include "CMain.h"
 #include "CSearchDialog.h"
+#include "CSettingsDialog.h"
 #include "CThreadModalGuard.h"
 #include "CWindowLayout.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/document_service.h"
 #include "pynote/core/application/draft_coordinator.h"
+#include "pynote/core/application/purge_service.h"
 #include "pynote/core/application/save_coordinator.h"
+#include "pynote/core/application/search_result_plan.h"
 #include "pynote/core/domain/paragraph_parser.h"
 #include "pynote/core/application/workspace_state.h"
 #include "pynote/core/domain/models.h"
@@ -199,6 +203,13 @@ S_APPLICATION_SERVICES ProductionServices()
 		CSimpleDialog<IDD_ABOUTBOX> dlg;
 		dlg.DoModal(_hParent);
 	};
+	// 문서 목록의 대화상자와 설정 창은 실행기 안에서 자기 스레드 모달 가드를 건다.
+	Services.DocumentPrompts = pynote::shell::MakeWin32DocumentPrompts(::GetModuleHandleW(nullptr));
+	Services.RunSettingsDialog = [](C_SETTINGS_DIALOG& _Dialog, HINSTANCE _hInstance, HWND _hOwner)
+	{
+		static_cast<void>(_Dialog.RunModal(_hInstance, _hOwner));
+	};
+	Services.PickFolder = &pynote::shell::PickBackupFolder;
 	Services.DraftAgeClockUs = &steady_now_us;
 	Services.DraftPerformanceClockNs = &steady_now_ns;
 	// 원본 QFileDialog 는 ApplicationModal 이다.
@@ -284,6 +295,8 @@ struct CApplication::S_STATE : CMessageFilter
 	std::unique_ptr<pynote::core::storage::C_REPOSITORIES> Repositories;
 	pynote::core::domain::C_PARAGRAPH_PARSER ParagraphParser;
 	std::unique_ptr<pynote::core::application::C_CARD_SERVICE> CardService;
+	// 문서 목록이 처음 열릴 때 만든다. 목록 창들(Windows)보다 오래 산다.
+	std::unique_ptr<pynote::core::application::C_DOCUMENT_SERVICE> DocumentService;
 	std::unique_ptr<pynote::core::application::C_REPOSITORY_DRAFT_STORE> DraftStore;
 	std::unique_ptr<pynote::core::application::C_DRAFT_COORDINATOR> DraftCoordinator;
 	std::unique_ptr<pynote::core::application::C_SAVE_COORDINATOR> SaveCoordinator;
@@ -1773,7 +1786,104 @@ HACCEL CApplication::Accelerator() const noexcept { return(m_pState->hAccelerato
 void CApplication::ShowSearchDialog(HWND _hOwner)
 {
 	if (!m_pState->SearchDialog.Hwnd()) { m_pState->SearchDialog.Initialize(m_pState->hInstance); }
+	// 원본의 검색 창은 창마다 있다. 여기는 하나를 나눠 쓰므로 띄운 창을 요청 창으로 다시 묶는다.
+	pynote::core::application::WINDOW_TOKEN Requesting = 0;
+	for (const auto& Entry : m_pState->Windows)
+	{
+		if (Entry.second && Entry.second->m_hWnd == _hOwner) { Requesting = Entry.first; }
+	}
+	pynote::shell::S_SEARCH_DIALOG_PORTS Ports;
+	Ports.Planner = std::make_shared<const pynote::core::application::C_SEARCH_RESULT_PLANNER>(
+		*m_pState->Repositories);
+	Ports.ReportError = [](const std::string& _sMessage)
+	{
+		DBGPRINT(L"검색 오류: %s", wide(_sMessage).c_str());
+	};
+	Ports.Activate = [this, Requesting](const std::string& _sDocumentId, const std::optional<std::string>& _sCardId)
+	{
+		// 원본 open_search_result(app.py:622~643) - 소유 창을 앞으로 가져온 뒤 그 창의 페이지에서 카드를 연다.
+		if (!this->OpenSearchResult(Requesting, _sDocumentId, std::nullopt) || !_sCardId) { return; }
+		const auto it = m_pState->DocumentWindows.find(_sDocumentId);
+		C_MAIN* pOwnerWindow = it == m_pState->DocumentWindows.end()
+			? nullptr : m_pState->find_window(it->second);
+		if (!pOwnerWindow || pOwnerWindow->DocumentPage().OpenCard(*_sCardId)) { return; }
+		// 원본 page.open_card 는 삭제 카드만 알린다 - 없는 카드는 조용하다.
+		pynote::core::domain::S_CARD Card;
+		if (m_pState->Repositories->GetCard(*_sCardId, &Card) == pynote::core::storage::E_REPO_RESULT::Ok &&
+			Card.sDocumentId == _sDocumentId && Card.nDeletedAtUs && m_pState->Services.ShowMessage)
+		{
+			m_pState->Services.ShowMessage(pOwnerWindow->m_hWnd, L"카드 열기 실패",
+				L"'활성 카드가 아닙니다: " + wide(*_sCardId) + L"'", MB_ICONERROR);
+		}
+	};
+	m_pState->SearchDialog.SetPorts(std::move(Ports));
 	m_pState->SearchDialog.Show(_hOwner);
+}
+
+bool CApplication::InitializeDocumentList(
+	pynote::core::application::WINDOW_TOKEN _Requesting, C_DOCUMENT_LIST_DIALOG& _Dialog)
+{
+	C_MAIN* pWindow = m_pState->find_window(_Requesting);
+	if (!pWindow || !m_pState->Repositories) { return(false); }
+	if (!m_pState->DocumentService)
+	{
+		m_pState->DocumentService = std::make_unique<pynote::core::application::C_DOCUMENT_SERVICE>(
+			m_pState->Database, *m_pState->Repositories, []() { return(now_us()); },
+			[State = m_pState.get()]() { return(State->make_identity("document")); });
+	}
+	pynote::shell::S_DOCUMENT_NAVIGATOR_CONTEXT Context;
+	Context.pDatabase = &m_pState->Database;
+	Context.pRepositories = m_pState->Repositories.get();
+	Context.pService = m_pState->DocumentService.get();
+	Context.pDevice = &m_pState->D2DDevice;
+	Context.pText = &m_pState->TextEngine;
+	Context.Prompts = m_pState->Services.DocumentPrompts;
+	Context.DestructivePreflight = [this](const std::string& _sId) { return(this->DestructivePreflight(_sId)); };
+	Context.Log = [](const std::wstring& _sMessage) { DBGPRINT(L"%s", _sMessage.c_str()); };
+
+	C_DOCUMENT_LIST_DIALOG* pDialog = &_Dialog;
+	const HWND hOwner = pWindow->m_hWnd;
+	pynote::shell::S_DOCUMENT_LIST_EVENTS Events;
+	// 원본 _open_document_from_list·_handle_document_created - 열렸을 때만 목록을 닫는다.
+	Events.DocumentOpenRequested = [this, _Requesting, pDialog](const std::string& _sId)
+	{
+		if (this->OpenDocument(_Requesting, _sId)) { pDialog->Hide(); }
+	};
+	Events.OpenInNewWindowRequested = [this, pDialog](const std::string& _sId)
+	{
+		if (this->OpenDocumentInNewWindow(_sId)) { pDialog->Hide(); }
+	};
+	Events.DocumentCreated = [this, pDialog](const std::string& _sId)
+	{
+		if (this->OpenDocumentInNewWindow(_sId)) { pDialog->Hide(); }
+		this->PublishDocumentChange(_sId);
+	};
+	Events.DocumentStateChanged = [this](const std::string& _sId) { this->PublishDocumentChange(_sId); };
+	// 원본 _purge_document(main_window.py:1395~) - 확인 절차와 삭제는 RunDocumentPurge 다.
+	Events.DocumentPurgeRequested = [this, hOwner](const std::string& _sId)
+	{
+		pynote::core::application::C_PURGE_SERVICE PurgeService(
+			m_pState->Database, *m_pState->Repositories, []() { return(now_us()); });
+		pynote::shell::S_DOCUMENT_PURGE_CONTEXT Purge;
+		Purge.pDatabase = &m_pState->Database;
+		Purge.pService = &PurgeService;
+		Purge.Prompts = m_pState->Services.DocumentPrompts;
+		Purge.DestructivePreflight = [this](const std::string& _sDocumentId)
+		{
+			return(this->DestructivePreflight(_sDocumentId));
+		};
+		// 원본은 삭제 직전에 정책을 다시 읽는다(policy_store.load()).
+		Purge.RetentionDays = [this]() -> std::optional<std::int64_t>
+		{
+			const auto Policy = pynote::shell::LoadDataPolicy(m_pState->Database);
+			if (!Policy) { return(std::nullopt); }
+			return(Policy->nTrashRetentionDays);
+		};
+		Purge.Purged = [this](const std::string& _sDocumentId) { this->PublishDocumentChange(_sDocumentId); };
+		Purge.Log = [](const std::wstring& _sMessage) { DBGPRINT(L"%s", _sMessage.c_str()); };
+		static_cast<void>(pynote::shell::RunDocumentPurge(hOwner, _sId, Purge));
+	};
+	return(_Dialog.Initialize(m_pState->hInstance, hOwner, Context, Events));
 }
 C_SEARCH_DIALOG& CApplication::SearchDialog() { return(m_pState->SearchDialog); }
 d2d::C_D2D_DEVICE& CApplication::D2DDevice() { return(m_pState->D2DDevice); }

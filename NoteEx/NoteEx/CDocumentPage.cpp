@@ -1126,6 +1126,16 @@ void C_DOCUMENT_PAGE::SetDisplaySettings(const S_CARD_LIST_DISPLAY& _Display)
 	m_pState->CardList.SetDisplaySettings(_Display);
 }
 
+void C_DOCUMENT_PAGE::SetPreviewLineCount(std::int64_t _nLines)
+{
+	auto& State = *m_pState;
+	const auto nLines = static_cast<std::size_t>((std::max<std::int64_t>)(1, _nLines));
+	if (State.bCleaned || !State.Projection || State.Projection->PreviewLineCount() == nLines) { return; }
+	State.CardList.CancelPendingBrowse();
+	State.Projection->SetPreviewLineCount(nLines);
+	State.CardList.OnModelReset();
+}
+
 bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 {
 	if (!_pMessage || !m_pState->hEditor) { return(false); }

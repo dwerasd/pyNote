@@ -372,21 +372,22 @@ TEST_CASE("PLAN-W3-0040 focus mode hides and restores actual shell windows",
 	HWND hStatus = ::CreateWindowExW(0, L"STATIC", L"status", WS_CHILD | WS_VISIBLE,
 		0, 0, 100, 20, Main.hwnd(), reinterpret_cast<HMENU>(4001), ::GetModuleHandleW(nullptr), nullptr);
 	REQUIRE(hStatus != nullptr);
-	C_DOCUMENT_LIST_SHELL DocumentShell;
-	REQUIRE(DocumentShell.Initialize(::GetModuleHandleW(nullptr), Main.hwnd()));
-	DocumentShell.Show();
-	REQUIRE(DocumentShell.IsVisible());
-	REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, DocumentShell, true));
+	// 문서 목록 대화상자 자리의 소유 팝업이다. 원본은 집중 모드를 풀어도 목록을 다시 띄우지 않는다.
+	HWND hList = ::CreateWindowExW(0, L"STATIC", L"list", WS_POPUP | WS_VISIBLE,
+		0, 0, 100, 40, Main.hwnd(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
+	REQUIRE(hList != nullptr);
+	REQUIRE(::IsWindowVisible(hList));
+	REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, hList, true));
 	REQUIRE(::GetMenu(Main.hwnd()) == nullptr);
 	REQUIRE_FALSE(::IsWindowVisible(hStatus));
-	REQUIRE_FALSE(DocumentShell.IsVisible());
+	REQUIRE_FALSE(::IsWindowVisible(hList));
 	REQUIRE((command_state(hMenu, IDM_FOCUS_MODE) & MFS_CHECKED) != 0);
-	REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, DocumentShell, false));
+	REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, hList, false));
 	REQUIRE(::GetMenu(Main.hwnd()) == hMenu);
 	REQUIRE(::IsWindowVisible(hStatus));
-	REQUIRE(DocumentShell.IsVisible());
+	REQUIRE_FALSE(::IsWindowVisible(hList));
 	REQUIRE((command_state(hMenu, IDM_FOCUS_MODE) & MFS_CHECKED) == 0);
-	DocumentShell.Destroy();
+	::DestroyWindow(hList);
 	::SetMenu(Main.hwnd(), nullptr);
 	::DestroyMenu(hMenu);
 }
@@ -486,15 +487,14 @@ TEST_CASE("CAP-FI-027 F11 command preserves shell lifetime across reactivation",
 	REQUIRE(::SetMenu(Main.hwnd(), hMenu));
 	HWND hStatus = ::CreateWindowExW(0, L"STATIC", L"status", WS_CHILD | WS_VISIBLE,
 		0, 0, 100, 20, Main.hwnd(), reinterpret_cast<HMENU>(4002), ::GetModuleHandleW(nullptr), nullptr);
-	C_DOCUMENT_LIST_SHELL DocumentShell;
-	REQUIRE(DocumentShell.Initialize(::GetModuleHandleW(nullptr), Main.hwnd()));
-	DocumentShell.Show();
-	const HWND hShell = DocumentShell.Hwnd();
+	HWND hList = ::CreateWindowExW(0, L"STATIC", L"list", WS_POPUP | WS_VISIBLE,
+		0, 0, 100, 40, Main.hwnd(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
+	REQUIRE(hList != nullptr);
 	bool bFocus = false;
 	Main.set_handler([&](UINT _uMessage, WPARAM _wParam, LPARAM, LRESULT& _nResult) {
 		if (_uMessage != WM_COMMAND || LOWORD(_wParam) != IDM_FOCUS_MODE) { return(false); }
 		bFocus = !bFocus;
-		REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, DocumentShell, bFocus));
+		REQUIRE(shell::ApplyFocusMode(Main.hwnd(), hMenu, hStatus, hList, bFocus));
 		_nResult = 0;
 		return(true);
 	});
@@ -505,16 +505,15 @@ TEST_CASE("CAP-FI-027 F11 command preserves shell lifetime across reactivation",
 	MSG F11{ Main.hwnd(), WM_KEYDOWN, VK_F11, 1, 0, { 0, 0 } };
 	REQUIRE(::TranslateAcceleratorW(Main.hwnd(), hAccelerator, &F11));
 	REQUIRE(bFocus);
-	REQUIRE_FALSE(DocumentShell.IsVisible());
-	REQUIRE(::IsWindow(hShell));
+	REQUIRE_FALSE(::IsWindowVisible(hList));
 	REQUIRE(::TranslateAcceleratorW(Main.hwnd(), hAccelerator, &F11));
 	REQUIRE_FALSE(bFocus);
-	REQUIRE(DocumentShell.IsVisible());
-	REQUIRE(DocumentShell.Hwnd() == hShell);
+	REQUIRE_FALSE(::IsWindowVisible(hList));
 	::SetActiveWindow(Main.hwnd());
-	REQUIRE(DocumentShell.IsVisible());
+	REQUIRE_FALSE(::IsWindowVisible(hList));
+	REQUIRE(::IsWindow(hList));
 	REQUIRE((command_state(hMenu, IDM_FOCUS_MODE) & MFS_CHECKED) == 0);
-	DocumentShell.Destroy();
+	::DestroyWindow(hList);
 	::DestroyAcceleratorTable(hAccelerator);
 	::SetMenu(Main.hwnd(), nullptr);
 	::DestroyMenu(hMenu);

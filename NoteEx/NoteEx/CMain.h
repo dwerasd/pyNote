@@ -17,6 +17,7 @@
 
 #include "Resource.h"
 #include "CChangeBus.h"
+#include "CDocumentListDialog.h"
 #include "CDocumentListShell.h"
 #include "CDocumentPage.h"
 #include "CWindowLayout.h"
@@ -70,7 +71,8 @@ private:
 	C_MAIN_PANE_HOST m_LeftPane;
 	C_MAIN_PANE_HOST m_EditorPane;
 	C_DOCUMENT_PAGE m_DocumentPage;
-	C_DOCUMENT_LIST_SHELL m_DocumentListShell;
+	// 원본 _document_list_dialog 처럼 처음 열 때 만든다.
+	C_DOCUMENT_LIST_DIALOG m_DocumentList;
 	HWND m_hStatus{ nullptr };
 	// 비활성화 직전에 포커스를 가졌던 자식.
 	HWND m_hLastFocus{ nullptr };
@@ -117,6 +119,8 @@ private:
 	void update_title_();
 	void update_status_();
 	bool open_page_();
+	// 원본 _apply_settings + DocumentPage.apply_settings 다. 설정을 저장한 이 창에만 반영한다.
+	void apply_device_settings_();
 	bool show_document_(const std::string& _sDocumentId);
 	bool refill_after_document_removal_();
 	friend class C_MAIN_PANE_HOST;
@@ -167,7 +171,7 @@ public:
 	const std::optional<std::string>& DocumentId() const noexcept { return(m_sDocumentId); }
 	HMENU RuntimeMenu() const noexcept { return(m_hRuntimeMenu); }
 	bool FocusMode() const noexcept { return(m_bFocusMode); }
-	C_DOCUMENT_LIST_SHELL& DocumentListShell() noexcept { return(m_DocumentListShell); }
+	C_DOCUMENT_LIST_DIALOG& DocumentList() noexcept { return(m_DocumentList); }
 
 	BEGIN_MSG_MAP(C_MAIN)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
@@ -197,6 +201,8 @@ public:
 		COMMAND_ID_HANDLER(IDM_BACK, OnBack)
 		COMMAND_ID_HANDLER(IDM_MULTI_SELECTION, OnMultiSelection)
 		COMMAND_ID_HANDLER(IDM_FOCUS_MODE, OnFocusMode)
+		COMMAND_ID_HANDLER(IDM_SETTINGS, OnSettings)
+		COMMAND_ID_HANDLER(IDM_EDITOR_WRAP, OnWrap)
 		COMMAND_ID_HANDLER(IDM_EXIT, OnMenuExit)
 		COMMAND_ID_HANDLER(IDM_ABOUT, OnMenuAbout)
 		COMMAND_ID_HANDLER(IDM_EXPORT_TEXT, OnExportText)
@@ -235,6 +241,8 @@ public:
 	LRESULT OnBack(WORD, WORD, HWND, BOOL&);
 	LRESULT OnMultiSelection(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFocusMode(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSettings(WORD, WORD, HWND, BOOL&);
+	LRESULT OnWrap(WORD, WORD, HWND, BOOL&);
 	LRESULT OnMenuExit(WORD, WORD, HWND, BOOL&);
 	LRESULT OnMenuAbout(WORD, WORD, HWND, BOOL&);
 	// 아래 여섯과 띠 색은 CMainFileMenu.cpp 에 있다.
