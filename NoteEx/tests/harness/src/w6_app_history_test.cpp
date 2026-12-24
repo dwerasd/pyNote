@@ -2,9 +2,11 @@
 
 #include "pynote/harness/app_fixture.h"
 
+#include "CCardList.h"
 #include "CHistoryView.h"
 #include "Resource.h"
 #include "pynote/core/application/history_service.h"
+#include "pynote/core/domain/card_list_projection.h"
 #include "pynote/core/storage/database.h"
 #include "pynote/core/storage/repositories.h"
 
@@ -90,6 +92,74 @@ namespace
 	{
 		return(_sText.find(_sPart) != std::wstring::npos);
 	}
+}
+
+// 대응 원본: tests/ui/test_editor_split_and_last_tab.py::test_editor_survives_history_round_trip
+TEST_CASE("PLAN-W7-0030 the editor keeps its card through a history round trip", "[W7-history][PLAN-W7-0030]")
+{
+	C_APP_FIXTURE Fixture;
+	const S_SEED Seed = start(Fixture);
+	C_MAIN& Window = Fixture.Window(0);
+	C_DOCUMENT_PAGE& Page = Window.DocumentPage();
+	REQUIRE(Window.OpenCard(Seed.sCardId));
+	const HWND hEditor = Page.EditorHwnd();
+
+	command(Window, IDM_HISTORY);
+	REQUIRE(Page.IsHistoryVisible());
+	command(Window, IDM_BACK);
+
+	REQUIRE_FALSE(Page.IsHistoryVisible());
+	CHECK(Page.HasSession());
+	CHECK(Page.EditorHwnd() == hEditor);
+	CHECK(::IsWindowVisible(hEditor));
+	// 같은 카드에 이어져 있다 - 이어 쓴 글이 그 카드에 저장된다.
+	Fixture.Type(Window, L" 이어 씀");
+	command(Window, IDM_SAVE_CARD);
+	const std::string sBody = Fixture.Card(Seed.sCardId).sBody;
+	CHECK(sBody.find(u8"처음 본문"_s) != std::string::npos);
+	CHECK(sBody.find(u8"이어 씀"_s) != std::string::npos);
+}
+
+// 대응 원본: tests/ui/test_card_wheel_browse.py::test_browsing_does_not_rebuild_the_hidden_history_view
+TEST_CASE("PLAN-W7-0023 wheel browsing does not rebuild the hidden history view", "[W7-history][PLAN-W7-0023]")
+{
+	C_APP_FIXTURE Fixture;
+	const S_SEED Seed = start(Fixture);
+	for (int i = 0; i < 8; ++i) { Fixture.CreateCard(Seed.sDocumentId, "browse body " + std::to_string(i)); }
+	C_MAIN& Window = Fixture.Window(0);
+	C_DOCUMENT_PAGE& Page = Window.DocumentPage();
+	REQUIRE(Page.Refresh());
+	const HWND hList = Page.CardListHwnd();
+	::SendMessageW(hList, LB_SETCURSEL, 0, 0);
+	RECT Bounds{};
+	REQUIRE(::GetWindowRect(hList, &Bounds));
+	const LPARAM lCentre = MAKELPARAM((Bounds.left + Bounds.right) / 2, (Bounds.top + Bounds.bottom) / 2);
+
+	for (int i = 0; i < 6; ++i)
+	{
+		::SendMessageW(hList, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), lCentre);
+	}
+	const ULONGLONG nLimit = ::GetTickCount64() + 2000;
+	while (!Page.HasSession() && ::GetTickCount64() < nLimit)
+	{
+		C_APP_FIXTURE::Pump();
+		::Sleep(5);
+	}
+
+	REQUIRE(Page.HasSession());
+	const HWND hRevisions = Page.History().RevisionListHwnd();
+	CHECK(ListView_GetItemCount(hRevisions) == 0);
+
+	command(Window, IDM_HISTORY);
+
+	REQUIRE(ListView_GetItemCount(hRevisions) == 1);
+	ListView_SetItemState(hRevisions, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+	C_APP_FIXTURE::Pump();
+	const std::optional<std::string> sCurrent = Page.CardList().Projection()->CurrentCardId();
+	REQUIRE(sCurrent.has_value());
+	const std::string sBody = Fixture.Card(*sCurrent).sBody;
+	REQUIRE(sBody.starts_with("browse body "));
+	CHECK(contains(text_of(Page.History().PreviewHwnd()), std::wstring(sBody.begin(), sBody.end())));
 }
 
 // 대응 원본: tests/ui/test_history_view.py::test_history_restore_stops_when_destructive_preflight_keeps_editing

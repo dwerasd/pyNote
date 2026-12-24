@@ -55,6 +55,129 @@ namespace
 		REQUIRE(Store.LoadDocumentUiState(_sDocumentId, &State) == storage::E_REPO_RESULT::Ok);
 		return(State.sEditorCardId.value_or(std::string{}));
 	}
+
+	void select_document(C_DOCUMENT_NAVIGATOR& _Navigator, const std::string& _sDocumentId)
+	{
+		const auto Ids = _Navigator.VisibleDocumentIds();
+		const auto It = std::find(Ids.begin(), Ids.end(), _sDocumentId);
+		REQUIRE(It != Ids.end());
+		send_message(_Navigator.ListHwnd(), LB_SETCURSEL, static_cast<WPARAM>(It - Ids.begin()), 0);
+		REQUIRE(_Navigator.CurrentDocumentId() == _sDocumentId);
+	}
+
+	// 창마다 문서 하나를 연다. 둘째 창의 문서 목록에서 첫 창의 문서를 고른다.
+	struct S_OWNED_CHOICE
+	{
+		std::string sOwned;
+		std::string sRequesting;
+	};
+
+	S_OWNED_CHOICE choose_owned_document(C_APP_FIXTURE& _Fixture)
+	{
+		S_OWNED_CHOICE Choice;
+		Choice.sOwned = _Fixture.CreateDocument(u8"소유 문서"_s, 1);
+		Choice.sRequesting = _Fixture.CreateDocument(u8"요청 문서"_s, 1);
+		_Fixture.WithDatabase([&Choice](storage::C_DATABASE&, storage::C_REPOSITORIES& _Repositories)
+		{
+			domain::S_WORKSPACE_WINDOW Saved;
+			REQUIRE(_Repositories.SaveWorkspaceWindow("window-0", { Choice.sOwned }, Choice.sOwned,
+				&Saved) == storage::E_REPO_RESULT::Ok);
+			REQUIRE(_Repositories.SaveWorkspaceWindow("window-1", { Choice.sRequesting }, Choice.sRequesting,
+				&Saved) == storage::E_REPO_RESULT::Ok);
+		});
+		_Fixture.Start();
+		REQUIRE(_Fixture.WindowCount() == 2);
+		REQUIRE(*_Fixture.Window(0).DocumentId() == Choice.sOwned);
+		command(_Fixture.Window(1), IDM_DOCUMENT_LIST);
+		select_document(_Fixture.Window(1).DocumentList().Navigator(), Choice.sOwned);
+		_Fixture.Fronted.clear();
+		return(Choice);
+	}
+
+	void check_owner_was_activated(C_APP_FIXTURE& _Fixture, const S_OWNED_CHOICE& _Choice)
+	{
+		CHECK(_Fixture.WindowCount() == 2);
+		CHECK(*_Fixture.Window(0).DocumentId() == _Choice.sOwned);
+		CHECK(*_Fixture.Window(1).DocumentId() == _Choice.sRequesting);
+		CHECK(_Fixture.Fronted == std::vector<HWND>{ _Fixture.Window(0).m_hWnd });
+		CHECK_FALSE(_Fixture.Window(1).DocumentList().IsVisible());
+	}
+}
+
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_open_activates_existing_owner_without_creating_window
+TEST_CASE("PLAN-W7-0048 opening an owned document from the list activates its window", "[w7-app-dialogs][PLAN-W7-0048]")
+{
+	C_APP_FIXTURE Fixture;
+	const S_OWNED_CHOICE Choice = choose_owned_document(Fixture);
+
+	REQUIRE(Fixture.Window(1).DocumentList().Navigator().ActivateCurrent());
+
+	check_owner_was_activated(Fixture, Choice);
+}
+
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_new_window_open_checks_existing_owner_before_creation
+TEST_CASE("PLAN-W7-0049 opening an owned document in a new window activates its window instead", "[w7-app-dialogs][PLAN-W7-0049]")
+{
+	C_APP_FIXTURE Fixture;
+	const S_OWNED_CHOICE Choice = choose_owned_document(Fixture);
+
+	send_message(Fixture.Window(1).DocumentList().OpenNewHwnd(), BM_CLICK, 0, 0);
+
+	check_owner_was_activated(Fixture, Choice);
+}
+
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_new_window_open_rejects_archived_document_without_window
+TEST_CASE("PLAN-W7-0051 an archived document opens no window and the list stays", "[w7-app-dialogs][PLAN-W7-0051]")
+{
+	C_APP_FIXTURE Fixture;
+	const std::string sArchived = Fixture.CreateDocument(u8"보관 문서"_s, 1);
+	const std::string sShown = Fixture.CreateDocument(u8"요청 문서"_s, 2);
+	Fixture.Start();
+	C_MAIN& Window = Fixture.Window(0);
+	REQUIRE(*Window.DocumentId() == sShown);
+	command(Window, IDM_DOCUMENT_LIST);
+	C_DOCUMENT_LIST_DIALOG& List = Window.DocumentList();
+	REQUIRE(List.Navigator().ArchiveDocument(sArchived).bOk);
+	List.Navigator().SetView(application::E_DOCUMENT_VIEW::Archived);
+	select_document(List.Navigator(), sArchived);
+
+	send_message(List.OpenNewHwnd(), BM_CLICK, 0, 0);
+
+	CHECK(Fixture.WindowCount() == 1);
+	CHECK(*Window.DocumentId() == sShown);
+	CHECK(List.IsVisible());
+}
+
+// 대응 원본: tests/ui/test_multiwindow.py::test_dialog_stays_open_when_leave_gate_refuses_document_switch
+TEST_CASE("PLAN-W6-0086 the list stays when the leave gate refuses the document switch", "[w7-app-dialogs][PLAN-W6-0086]")
+{
+	C_APP_FIXTURE Fixture;
+	const std::string sOther = Fixture.CreateDocument(u8"전환 대상"_s, 1);
+	const std::string sShown = Fixture.CreateDocument(u8"쓰던 문서"_s, 1);
+	const std::string sCard = Fixture.CreateCard(sShown, u8"본문"_s);
+	Fixture.WithDatabase([&sShown](storage::C_DATABASE&, storage::C_REPOSITORIES& _Repositories)
+	{
+		domain::S_WORKSPACE_WINDOW Saved;
+		REQUIRE(_Repositories.SaveWorkspaceWindow("window-0", { sShown }, sShown, &Saved) ==
+			storage::E_REPO_RESULT::Ok);
+	});
+	Fixture.Start();
+	C_MAIN& Window = Fixture.Window(0);
+	REQUIRE(Window.OpenCard(sCard));
+	Fixture.Type(Window, L" 고침");
+	// 저장이 실패하면 이탈을 묻는다. 대역의 기본 답은 취소다.
+	Fixture.Execute(u8"CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards "
+		u8"BEGIN SELECT RAISE(ABORT, 'injected save'); END"_s);
+	command(Window, IDM_DOCUMENT_LIST);
+	C_DOCUMENT_LIST_DIALOG& List = Window.DocumentList();
+	select_document(List.Navigator(), sOther);
+
+	List.Navigator().ActivateCurrent();
+
+	CHECK(Fixture.nLeaveAsks == 1);
+	CHECK(*Window.DocumentId() == sShown);
+	CHECK(Window.DocumentPage().HasDirtySession());
+	CHECK(List.IsVisible());
 }
 
 // 대응 원본: tests/ui/test_card_multi_selection.py::test_opening_settings_wires_the_dialog_back_to_the_window
