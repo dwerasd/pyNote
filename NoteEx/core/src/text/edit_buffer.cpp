@@ -238,8 +238,9 @@ namespace pynote::core::text
 		return(true);
 	}
 
-	void C_EDIT_BUFFER::BeginGroup()
+	void C_EDIT_BUFFER::BeginGroup(std::optional<std::size_t> _EditCursor)
 	{
+		if (this->m_nGroupDepth == 0) { this->m_EditCursor = _EditCursor; }
 		++this->m_nGroupDepth;
 	}
 
@@ -267,7 +268,7 @@ namespace pynote::core::text
 		this->m_UndoSteps.pop_back();
 		this->m_bGroupStepOpen = false;
 
-		// 선택은 복원하지 않는다. 커서는 마지막에 적용한 명령이 정한다.
+		// 선택은 복원하지 않는다. 커서는 마지막에 적용한 명령이 정한다(묶음이 편집 커서를 남겼으면 그 자리).
 		for (auto it = Step.Commands.rbegin(); it != Step.Commands.rend(); ++it)
 		{
 			if (it->bInsert)
@@ -281,6 +282,7 @@ namespace pynote::core::text
 				this->m_nCursor = it->nPosition + it->sText.size();
 			}
 		}
+		if (Step.UndoCursor) { this->m_nCursor = *Step.UndoCursor; }
 		this->m_nAnchor = this->m_nCursor;
 
 		this->m_RedoSteps.push_back(std::move(Step));
@@ -429,7 +431,9 @@ namespace pynote::core::text
 		const bool bGroup = (this->m_nGroupDepth > 0);
 		if (!bGroup || !this->m_bGroupStepOpen)
 		{
-			this->m_UndoSteps.push_back(S_STEP{ bGroup, {} });
+			std::optional<std::size_t> UndoCursor;
+			if (bGroup && this->m_EditCursor && *this->m_EditCursor != _Command.nPosition) { UndoCursor = this->m_EditCursor; }
+			this->m_UndoSteps.push_back(S_STEP{ bGroup, {}, UndoCursor });
 			this->m_bGroupStepOpen = bGroup;
 		}
 		this->m_UndoSteps.back().Commands.push_back(std::move(_Command));

@@ -374,6 +374,7 @@ private:
 	void cancel_composition_();
 
 	void drag_to_(POINT _ClientPx);
+	void select_by_mouse_(std::size_t _nAnchor, std::size_t _nCursor);
 	void auto_scroll_();
 	void end_drag_();
 	bool point_in_selection_(POINT _ClientPx, std::size_t _nHit);
@@ -476,6 +477,8 @@ private:
 	float m_fLineSpacing{ 1.0f };
 	bool m_bWrap{ true };
 	float m_fScrollX{ 0.0f };
+	// 켜져 있는 동안 커서 따라가기가 가로 위치를 두고 간다(마우스로 고르는 중).
+	bool m_bHoldScrollX{ false };
 	bool m_bHorizontalBar{ false };
 	int m_nHWheel{ 0 };
 

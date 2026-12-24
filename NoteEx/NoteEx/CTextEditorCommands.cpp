@@ -175,7 +175,9 @@ bool C_TEXT_EDITOR::ReplaceOne(const std::wstring& _sFind, const std::wstring& _
 	// 접기는 길이를 세 배까지만 늘린다. 그보다 긴 선택은 볼 것도 없다.
 	if (nSelected <= sFind.size() * 3)
 	{
-		const std::u16string_view sSelected = m_Buffer.Raw().substr(Selection.nStart, nSelected);
+		// 원본 selectedText() 는 문단 구분을 U+2029 로 준다 - 줄바꿈이 든 찾을 말과는 같지 않다.
+		std::u16string sSelected(m_Buffer.Raw().substr(Selection.nStart, nSelected));
+		std::replace(sSelected.begin(), sSelected.end(), u'\n', u'\u2029');
 		bMatches = _bCaseSensitive ? sSelected == sFind : full_fold(sSelected) == full_fold(sFind);
 	}
 	if (!bMatches && !this->FindText(_sFind, false, _bCaseSensitive)) { return(false); }
@@ -219,32 +221,53 @@ std::size_t C_TEXT_EDITOR::ReplaceAll(const std::wstring& _sFind, const std::wst
 	};
 	// 첫 일치·가운데·끝 일치 세 토막으로 한 단계를 만든다. 일치마다 고치면 본문 길이 x 개수가
 	// 들고, 첫·끝 명령을 따로 두면 undo·redo 커서와 뒤이은 타자의 병합이 원본과 같다.
-	m_Buffer.BeginGroup();
-	replace(Matches.front(), Matches.front() + nNeedle, units_of(_sReplacement));
+	const std::u16string sReplacement = units_of(_sReplacement);
+	// 첫 토막이 맡는 일치 수. 원본(Qt)은 넣는 글이 없으면 맞붙은 일치의 지우기를 한 명령으로 합쳐
+	// undo 커서가 그 끝에 선다.
+	std::size_t nHead = 1;
+	if (sReplacement.empty() || sReplacement == u"\uFEFF")
+	{
+		while (nHead < Matches.size() && Matches[nHead] == Matches[nHead - 1] + nNeedle) { ++nHead; }
+	}
+	// Insert 는 앞의 U+FEFF 하나를 버린다(원본 insertText 도 같다). 이미 들어간 글에서 모은 토막은
+	// 하나를 덧대 지킨다.
+	const auto keep_bom = [](std::u16string _sText)
+	{
+		if (!_sText.empty() && _sText.front() == u'\uFEFF') { _sText.insert(0, 1, u'\uFEFF'); }
+		return(_sText);
+	};
+	// 원본은 새 커서(0)에서 편집 묶음을 연다: 첫 일치가 0 이 아니면 undo 커서는 0 이다.
+	m_Buffer.BeginGroup(std::size_t{ 0 });
+	replace(Matches.front(), Matches.front() + nHead * nNeedle, sReplacement);
 	// 버퍼가 줄바꿈을 정리하므로 실제로 들어간 길이는 커서로 잰다.
 	const std::size_t nWith = m_Buffer.Cursor() - Matches.front();
 	const std::u16string sWith(m_Buffer.Raw().substr(Matches.front(), nWith));
 	// _nIndex 번째 일치의 지금 위치다(앞의 _nIndex 개가 이미 바뀐 뒤).
 	const auto shifted = [&](std::size_t _nIndex) { return(Matches[_nIndex] + _nIndex * nWith - _nIndex * nNeedle); };
-	if (Matches.size() > 2)
+	if (Matches.size() > nHead + 1)
 	{
 		const std::size_t nLast = Matches.size() - 2;
-		std::u16string sSpan;
-		for (std::size_t i = 1; i <= nLast; ++i)
+		// 첫 토막만 바뀐 지금, 뒤 일치의 끝 위치다.
+		const auto end_of = [&](std::size_t _nIndex)
 		{
-			if (i > 1)
+			return(Matches[_nIndex] + nNeedle + nHead * nWith - nHead * nNeedle);
+		};
+		std::u16string sSpan;
+		for (std::size_t i = nHead; i <= nLast; ++i)
+		{
+			if (i > nHead)
 			{
 				const std::size_t nGap = Matches[i] - (Matches[i - 1] + nNeedle);
-				sSpan.append(m_Buffer.Raw().substr(Matches[i - 1] + nWith, nGap));
+				sSpan.append(m_Buffer.Raw().substr(end_of(i - 1), nGap));
 			}
 			sSpan.append(sWith);
 		}
-		replace(shifted(1), Matches[nLast] + nNeedle + nWith - nNeedle, sSpan);
+		replace(shifted(nHead), end_of(nLast), keep_bom(std::move(sSpan)));
 	}
-	if (Matches.size() > 1)
+	if (Matches.size() > nHead)
 	{
 		const std::size_t nAt = shifted(Matches.size() - 1);
-		replace(nAt, nAt + nNeedle, sWith);
+		replace(nAt, nAt + nNeedle, keep_bom(sWith));
 	}
 	m_Buffer.EndGroup();
 

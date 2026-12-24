@@ -26,6 +26,91 @@ namespace
 	{
 		return((::GetWindowLongPtrW(_hWnd, GWL_STYLE) & WS_VISIBLE) != 0);
 	}
+
+	// 원본 QChar::isSpace 와 QTextEngine::atWordSeparator('_' 를 뺀 ASCII 문장부호)다.
+	bool is_space(wchar_t _ch) noexcept
+	{
+		return(_ch == L' ' || (_ch >= L'\t' && _ch <= L'\r') || _ch == 0x85 || _ch == 0xA0 || _ch == 0x1680
+			|| (_ch >= 0x2000 && _ch <= 0x200A) || _ch == 0x2028 || _ch == 0x2029 || _ch == 0x202F
+			|| _ch == 0x205F || _ch == 0x3000);
+	}
+
+	bool is_separator(wchar_t _ch) noexcept
+	{
+		const bool bAlnum = (_ch >= L'0' && _ch <= L'9') || (_ch >= L'A' && _ch <= L'Z') || (_ch >= L'a' && _ch <= L'z');
+		return(_ch > 0x20 && _ch < 0x7F && _ch != L'_' && !bAlnum);
+	}
+
+	// 원본 QLineEdit 의 Ctrl+Backspace·Ctrl+Delete(QTextLayout SkipWords 경계). 선택이 있으면 선택만 지운다.
+	void delete_word(HWND _hEdit, bool _bForward)
+	{
+		DWORD nStart = 0;
+		DWORD nEnd = 0;
+		::SendMessageW(_hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&nStart), reinterpret_cast<LPARAM>(&nEnd));
+		if (nStart == nEnd)
+		{
+			const std::wstring sText = window_string(_hEdit);
+			const auto is_word = [&sText](std::size_t _nAt) { return(!is_space(sText[_nAt]) && !is_separator(sText[_nAt])); };
+			std::size_t nAt = nStart;
+			if (_bForward)
+			{
+				if (nAt < sText.size() && is_separator(sText[nAt]))
+				{
+					while (nAt < sText.size() && is_separator(sText[nAt])) { ++nAt; }
+				}
+				else
+				{
+					while (nAt < sText.size() && is_word(nAt)) { ++nAt; }
+				}
+				while (nAt < sText.size() && is_space(sText[nAt])) { ++nAt; }
+				nEnd = static_cast<DWORD>(nAt);
+			}
+			else
+			{
+				while (nAt > 0 && is_space(sText[nAt - 1])) { --nAt; }
+				if (nAt > 0 && is_separator(sText[nAt - 1]))
+				{
+					while (nAt > 0 && is_separator(sText[nAt - 1])) { --nAt; }
+				}
+				else
+				{
+					while (nAt > 0 && is_word(nAt - 1)) { --nAt; }
+				}
+				nStart = static_cast<DWORD>(nAt);
+			}
+			if (nStart == nEnd) { return; }
+			::SendMessageW(_hEdit, EM_SETSEL, nStart, nEnd);
+		}
+		::SendMessageW(_hEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+	}
+
+	// 한 줄 EDIT 은 붙여 넣는 글을 첫 줄바꿈에서 자른다. 원본 QLineEdit 는 줄바꿈째 담는다.
+	// 줄바꿈이 없으면 false 다(기본 처리에 맡긴다).
+	bool paste_lines(HWND _hEdit)
+	{
+		if (!::IsClipboardFormatAvailable(CF_UNICODETEXT)) { return(false); }
+		// 다른 프로세스가 클립보드를 잠깐 잡고 있으면 기본 처리가 첫 줄만 넣으므로 편집기처럼 다시 연다.
+		bool bOpen = false;
+		for (int i = 0; i < 5 && !bOpen; ++i)
+		{
+			bOpen = ::OpenClipboard(_hEdit) != FALSE;
+			if (!bOpen) { ::Sleep(10); }
+		}
+		if (!bOpen) { return(false); }
+		std::wstring sText;
+		if (const HANDLE hData = ::GetClipboardData(CF_UNICODETEXT))
+		{
+			if (const auto* pText = static_cast<const wchar_t*>(::GlobalLock(hData)))
+			{
+				sText = pText;
+				::GlobalUnlock(hData);
+			}
+		}
+		::CloseClipboard();
+		if (sText.find_first_of(L"\r\n") == std::wstring::npos) { return(false); }
+		::SendMessageW(_hEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(sText.c_str()));
+		return(true);
+	}
 }
 
 C_FIND_BAR::~C_FIND_BAR()
@@ -43,6 +128,9 @@ bool C_FIND_BAR::Init(HWND _hParent, C_TEXT_EDITOR& _Editor, UINT _nFindId, UINT
 	m_bReplaceMode = false;
 	m_hBeforeClose = nullptr;
 	m_nFontDpi = 0;
+	// 옛 핸들이 남으면 새 창의 첫 크기 통지가 사라진 컨트롤에 글꼴을 주고 끝난다.
+	m_hFind = m_hReplace = m_hFindHint = m_hReplaceHint = m_hCase = m_hPrevious = m_hNext = m_hReplaceButton
+		= m_hReplaceAll = m_hClose = nullptr;
 	RECT Frame{ 0, 0, 1, 1 };
 	if (!this->Create(_hParent, Frame, nullptr, WS_CHILD | WS_CLIPCHILDREN)) { return(false); }
 
@@ -213,6 +301,13 @@ LRESULT CALLBACK C_FIND_BAR::ChildProc(HWND _hWnd, UINT _nMessage, WPARAM _wPara
 			if (bFind) { Bar.find_(false); }
 			return(0);
 		}
+		// 고전 EDIT 의 Ctrl+Backspace 는 아무것도 않고 Ctrl+Delete 는 끝까지 지운다.
+		if (bEdit && bControl && !bAlt && (_wParam == VK_BACK || _wParam == VK_DELETE))
+		{
+			// 원본 QLineEdit 는 Ctrl+Shift+Delete 에 아무것도 하지 않는다.
+			if (_wParam == VK_BACK || !bShift) { delete_word(_hWnd, _wParam == VK_DELETE); }
+			return(0);
+		}
 		// 고전 EDIT 에는 Ctrl+A 가 없다. 원본 QLineEdit 는 전체 선택한다.
 		if (_wParam == L'A' && bEdit && bControl && !bAlt)
 		{
@@ -224,6 +319,9 @@ LRESULT CALLBACK C_FIND_BAR::ChildProc(HWND _hWnd, UINT _nMessage, WPARAM _wPara
 	case WM_CHAR:
 		// 위에서 처리한 키의 문자다. 그대로 두면 경고음이 나거나 글자(0x7F)가 들어간다.
 		if (_wParam == VK_TAB || _wParam == VK_RETURN || (bEdit && (_wParam == 0x01 || _wParam == 0x7F))) { return(0); }
+		break;
+	case WM_PASTE:
+		if (bEdit && paste_lines(_hWnd)) { return(0); }
 		break;
 	case WM_SETFOCUS:
 		if (_hWnd == Bar.m_hClose) { Bar.m_hBeforeClose = reinterpret_cast<HWND>(_wParam); }

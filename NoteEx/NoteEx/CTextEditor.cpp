@@ -785,7 +785,7 @@ LRESULT C_TEXT_EDITOR::OnLButtonDblClk(UINT, WPARAM, LPARAM _lParam, BOOL&)
 	::SetCapture(this->m_hWnd);
 	m_eDrag = E_DRAG::Word;
 	m_LastDragPoint = Point;
-	this->select_(m_WordAnchor.nStart, m_WordAnchor.nEnd, false);
+	this->select_by_mouse_(m_WordAnchor.nStart, m_WordAnchor.nEnd);
 	return(0);
 }
 
@@ -809,7 +809,9 @@ LRESULT C_TEXT_EDITOR::OnMouseMove(UINT, WPARAM, LPARAM _lParam, BOOL&)
 	this->drag_to_(Point);
 	RECT Client{};
 	this->GetClientRect(&Client);
-	const bool bOutside = Point.y < 0 || Point.y >= Client.bottom;
+	// 줄 바꿈을 끄면 좌우 바깥도 타이머가 밀어 간다(원본 autoScrollTimer 는 화면 밖 어느 쪽이든 돈다).
+	const bool bOutside = Point.y < 0 || Point.y >= Client.bottom
+		|| (!m_bWrap && (Point.x < 0 || Point.x >= Client.right));
 	// 같은 타이머를 다시 걸면 주기가 처음부터 다시 센다 - 움직이는 동안 스크롤이 멎는다.
 	if (bOutside && !m_bDragTimer)
 	{
@@ -828,10 +830,17 @@ LRESULT C_TEXT_EDITOR::OnLButtonUp(UINT, WPARAM, LPARAM _lParam, BOOL&)
 	if (m_eDrag == E_DRAG::Held && !m_bHeldMoved)
 	{
 		const std::size_t nHit = this->PositionFromPoint(POINT{ GET_X_LPARAM(_lParam), GET_Y_LPARAM(_lParam) });
-		this->select_(nHit, nHit, false);
+		this->select_by_mouse_(nHit, nHit);
 	}
+	// 원본 mouseReleaseEvent: 화면 밖으로 끌어 자동 스크롤이 돌던 끌기만 커서를 보이게 한다.
+	const bool bAutoScrolled = m_bDragTimer;
 	this->end_drag_();
 	if (::GetCapture() == this->m_hWnd) { ::ReleaseCapture(); }
+	if (bAutoScrolled)
+	{
+		this->scroll_x_to_caret_();
+		this->after_scroll_();
+	}
 	return(0);
 }
 
@@ -2089,11 +2098,12 @@ void C_TEXT_EDITOR::set_scroll_x_(float _fX)
 
 void C_TEXT_EDITOR::scroll_x_to_caret_()
 {
-	if (m_bWrap || !this->has_services_()) { return; }
+	if (m_bWrap || m_bHoldScrollX || !this->has_services_()) { return; }
 	const float fCaret = EDITOR_INSET_DIP + this->caret_x_();
 	const float fWidth = this->client_width_dip_();
-	if (fCaret - m_fScrollX < EDITOR_INSET_DIP) { m_fScrollX = fCaret - EDITOR_INSET_DIP; }
-	else if (fCaret - m_fScrollX > fWidth - EDITOR_INSET_DIP) { m_fScrollX = fCaret - fWidth + EDITOR_INSET_DIP; }
+	// 원본 ensureCursorVisible: 커서 화소가 화면 밖일 때만 옮기고(여백 안도 보이는 자리다), 옮기면 가운데에 둔다.
+	const LONG nCaret = this->dip_to_px_(fCaret - m_fScrollX);
+	if (nCaret < 0 || nCaret >= this->dip_to_px_(fWidth)) { m_fScrollX = fCaret - fWidth / 2.0f; }
 	m_fScrollX = (std::clamp)(m_fScrollX, 0.0f, this->max_scroll_x_());
 }
 
@@ -2229,7 +2239,7 @@ void C_TEXT_EDITOR::drag_to_(POINT _ClientPx)
 	const std::size_t nHit = this->PositionFromPoint(Point);
 	if (m_eDrag == E_DRAG::Character)
 	{
-		this->select_(m_Buffer.Anchor(), nHit, false);
+		this->select_by_mouse_(m_Buffer.Anchor(), nHit);
 		return;
 	}
 	const S_TEXT_RANGE Word = m_Buffer.WordAt(nHit);
@@ -2237,16 +2247,24 @@ void C_TEXT_EDITOR::drag_to_(POINT _ClientPx)
 	if (nHit < m_WordAnchor.nStart)
 	{
 		const bool bInWord = bWord && Word.nStart <= nHit && nHit < Word.nEnd;
-		this->select_(m_WordAnchor.nEnd, bInWord ? Word.nStart : nHit, false);
+		this->select_by_mouse_(m_WordAnchor.nEnd, bInWord ? Word.nStart : nHit);
 	}
 	else if (nHit > m_WordAnchor.nEnd)
 	{
-		this->select_(m_WordAnchor.nStart, bWord ? (std::max)(Word.nEnd, m_WordAnchor.nEnd) : nHit, false);
+		this->select_by_mouse_(m_WordAnchor.nStart, bWord ? (std::max)(Word.nEnd, m_WordAnchor.nEnd) : nHit);
 	}
 	else
 	{
-		this->select_(m_WordAnchor.nStart, m_WordAnchor.nEnd, false);
+		this->select_by_mouse_(m_WordAnchor.nStart, m_WordAnchor.nEnd);
 	}
+}
+
+void C_TEXT_EDITOR::select_by_mouse_(std::size_t _nAnchor, std::size_t _nCursor)
+{
+	// 원본의 끌기·두 번 누름·선택 안 놓기는 커서를 따라 가로로 옮기지 않는다(누름과 타자만 옮긴다).
+	m_bHoldScrollX = true;
+	this->select_(_nAnchor, _nCursor, false);
+	m_bHoldScrollX = false;
 }
 
 void C_TEXT_EDITOR::auto_scroll_()
@@ -2256,6 +2274,9 @@ void C_TEXT_EDITOR::auto_scroll_()
 	this->GetClientRect(&Client);
 	if (m_LastDragPoint.y < 0) { this->scroll_by_(-1); }
 	else if (m_LastDragPoint.y >= Client.bottom) { this->scroll_by_(1); }
+	// 원본 가로 스크롤 막대의 한 단계(20 DIP)다.
+	if (m_LastDragPoint.x < 0) { this->set_scroll_x_(m_fScrollX - 20.0f); }
+	else if (m_LastDragPoint.x >= Client.right) { this->set_scroll_x_(m_fScrollX + 20.0f); }
 	this->drag_to_(m_LastDragPoint);
 }
 

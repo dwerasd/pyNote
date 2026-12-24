@@ -114,7 +114,7 @@ namespace
 	using R = application::E_DOCUMENT_RESULT;
 }
 
-// 대응 원본: 없음. 원본 _rename_document 의 분기를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
+// 대응 원본: 없음. 원본 _rename_from_dialog 의 분기를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("문서 이름 변경은 파이썬 공백을 걷고 빈 제목과 없는 문서를 저장 전에 거절한다", "[store][document-navigator]")
 {
 	C_FIXTURE Fixture("navi_rename");

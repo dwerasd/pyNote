@@ -1215,3 +1215,40 @@ TEST_CASE("W5 reconversion pending when another body loads is cancelled and its 
 	Window.Commit(L"漢");
 	REQUIRE(Window.Text() == esc(L"漢"));
 }
+
+// 대응 원본 없음. 접근성 사각형은 가로로 민 화면의 자리를 주고 왼쪽 밖은 잘라 낸다.
+TEST_CASE("W5 range rectangles follow the horizontal scroll and are clipped at the left edge", "[W5-a11y]")
+{
+	C_EDITOR_WINDOW Window;
+	REQUIRE(Window.Open(true));
+	C_TEXT_EDITOR& Editor = Window.Editor;
+	Editor.LoadText(std::wstring(300, L'w'), 0);
+	Editor.SetWrap(false);
+	for (int i = 0; i < 10; ++i) { ::SendMessageW(Window.Hwnd(), WM_HSCROLL, SB_LINERIGHT, 0); }
+	REQUIRE(Editor.HorizontalOffsetDip() > 150.0f);
+	const auto first_from = [&Window](LONG _nX)
+	{
+		std::size_t i = 0;
+		while (i < 300 && Window.Point(i).x < _nX) { ++i; }
+		return(i);
+	};
+
+	// 화면 가운데의 범위.
+	const std::size_t nMiddle = first_from(100);
+	const std::vector<RECT> Middle = Editor.RangeRects(nMiddle, nMiddle + 3);
+	REQUIRE(Middle.size() == 1);
+	CHECK(std::abs(Middle[0].left - Window.Point(nMiddle).x) <= 1);
+	CHECK(std::abs(Middle[0].right - Window.Point(nMiddle + 3).x) <= 1);
+
+	// 왼쪽 끝에 걸친 범위는 0 에서 시작한다.
+	const std::size_t nShown = first_from(1);
+	REQUIRE(nShown >= 3);
+	REQUIRE(Window.Point(nShown - 3).x < 0);
+	const std::vector<RECT> Edge = Editor.RangeRects(nShown - 3, nShown + 3);
+	REQUIRE(Edge.size() == 1);
+	CHECK(Edge[0].left == 0);
+	CHECK(std::abs(Edge[0].right - Window.Point(nShown + 3).x) <= 1);
+
+	// 통째로 왼쪽 밖이면 사각형이 없다.
+	CHECK(Editor.RangeRects(0, 3).empty());
+}

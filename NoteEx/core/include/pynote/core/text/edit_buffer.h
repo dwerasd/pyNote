@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,7 +58,9 @@ namespace pynote::core::text
 
 		bool Insert(std::u16string_view _sText, E_EDIT_GROUPING _eGrouping, std::vector<S_EDIT_DELTA>* _pDeltas);
 		bool Erase(S_TEXT_RANGE _Range, E_EDIT_GROUPING _eGrouping, std::vector<S_EDIT_DELTA>* _pDeltas);
-		void BeginGroup();
+		// _EditCursor 는 Qt beginEditBlock 이 기억하는 커서다. 묶음의 첫 명령이 다른 자리에서 시작하면
+		// undo 는 커서를 여기에 둔다. 바깥 묶음의 값만 쓴다.
+		void BeginGroup(std::optional<std::size_t> _EditCursor = std::nullopt);
 		void EndGroup();
 		bool CanUndo() const noexcept;
 		bool CanRedo() const noexcept;
@@ -85,6 +88,8 @@ namespace pynote::core::text
 		{
 			bool bGroup{ false };
 			std::vector<S_COMMAND> Commands;
+			// 있으면 undo 뒤의 커서는 여기다.
+			std::optional<std::size_t> UndoCursor;
 		};
 
 		void Replace(std::size_t _nPosition, std::size_t _nRemoved, std::u16string_view _sInserted,
@@ -106,5 +111,7 @@ namespace pynote::core::text
 		std::size_t m_nGroupDepth{ 0 };
 		// 열린 묶음의 단계가 m_UndoSteps 끝에 이미 만들어졌는가.
 		bool m_bGroupStepOpen{ false };
+		// 바깥 묶음을 열 때 받은 편집 커서.
+		std::optional<std::size_t> m_EditCursor;
 	};
 }

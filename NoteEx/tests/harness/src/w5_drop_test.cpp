@@ -1797,3 +1797,73 @@ TEST_CASE("W5 editor drop target detaches with its window", "[W5-drop]")
 	REQUIRE(drop_at(pTarget, nullptr, pText, POINT{ 20, 20 }) == DROPEFFECT_NONE);
 	REQUIRE(Surface.Seen.empty());
 }
+
+namespace
+{
+	// 그린 화면에서 바탕이 아닌 화소가 있는 열이다. FLIP_DISCARD 라 present 앞의 갈고리에서 읽는다.
+	std::vector<int> inked_columns(C_TEXT_EDITOR& _Editor)
+	{
+		std::vector<int> Columns;
+		bool bCaptured = false;
+		_Editor.SetFrameCaptureHook([&](ID2D1DeviceContext* _pDc)
+			{
+				CComPtr<ID2D1Image> pImage;
+				_pDc->GetTarget(&pImage);
+				CComPtr<ID2D1Bitmap1> pTarget;
+				if (!pImage || FAILED(pImage->QueryInterface(__uuidof(ID2D1Bitmap1),
+					reinterpret_cast<void**>(&pTarget)))) { return; }
+				const D2D1_SIZE_U Size = pTarget->GetPixelSize();
+				const D2D1_BITMAP_PROPERTIES1 Properties = D2D1::BitmapProperties1(
+					D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+				CComPtr<ID2D1Bitmap1> pCopy;
+				if (FAILED(_pDc->CreateBitmap(Size, nullptr, 0, Properties, &pCopy))) { return; }
+				_pDc->Flush();
+				if (FAILED(pCopy->CopyFromBitmap(nullptr, pTarget, nullptr))) { return; }
+				_pDc->Flush();
+				D2D1_MAPPED_RECT Mapped{};
+				if (FAILED(pCopy->Map(D2D1_MAP_OPTIONS_READ, &Mapped))) { return; }
+				UINT32 nBackground = 0;
+				std::memcpy(&nBackground, Mapped.bits + Mapped.pitch + 4, 4);
+				for (UINT nX = 0; nX < Size.width; ++nX)
+				{
+					for (UINT nY = 0; nY < Size.height; ++nY)
+					{
+						UINT32 nPixel = 0;
+						std::memcpy(&nPixel, Mapped.bits + static_cast<std::size_t>(nY) * Mapped.pitch + nX * 4ull, 4);
+						if (nPixel != nBackground) { Columns.push_back(static_cast<int>(nX)); break; }
+					}
+				}
+				pCopy->Unmap();
+				bCaptured = true;
+			});
+		REQUIRE(_Editor.Render());
+		_Editor.SetFrameCaptureHook({});
+		REQUIRE(bCaptured);
+		return(Columns);
+	}
+}
+
+// 대응 원본 없음. 가로로 민 화면에서도 삽입 위치 표시는 놓일 글자 자리에 선다.
+TEST_CASE("W5 drop caret is drawn at its place in a horizontally scrolled view", "[W5-drop]")
+{
+	C_SURFACE Surface;
+	// 빈칸뿐이라 화면에 잉크는 삽입 위치 표시만 남는다.
+	Surface.Editor.LoadText(std::wstring(400, L' '), 0);
+	Surface.Editor.SetWrap(false);
+	const HWND hEditor = Surface.Hwnd();
+	for (int i = 0; i < 10; ++i) { ::SendMessageW(hEditor, WM_HSCROLL, SB_LINERIGHT, 0); }
+	REQUIRE(Surface.Editor.HorizontalOffsetDip() > 150.0f);
+	REQUIRE(inked_columns(Surface.Editor).empty());
+
+	const CComPtr<IDataObject> pText = data_of({ unicode_blob(L"글") });
+	drag_enter(Surface.Target(), hEditor, pText, POINT{ Surface.Client().cx / 2, Surface.Point(0).y });
+	REQUIRE(Surface.Editor.DropCaret().has_value());
+	const std::size_t nAt = *Surface.Editor.DropCaret();
+	const std::vector<int> Columns = inked_columns(Surface.Editor);
+	REQUIRE(Surface.Editor.LastFrame().bDropCaretDrawn);
+	REQUIRE_FALSE(Columns.empty());
+	CHECK(Columns.front() >= Surface.Point(nAt).x - 1);
+	CHECK(Columns.back() <= Surface.Point(nAt).x + 1);
+	REQUIRE(Surface.Target()->DragLeave() == S_OK);
+}

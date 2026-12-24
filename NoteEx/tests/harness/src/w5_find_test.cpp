@@ -39,6 +39,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1173,4 +1174,468 @@ TEST_CASE("W5 page forwards display settings and the menu executor", "[W5-find][
 	Fixture.Page().SetContextMenuExecutor([&](HMENU, POINT) { ++nCalls; return(0u); });
 	::SendMessageW(Fixture.Hwnd(), WM_CONTEXTMENU, reinterpret_cast<WPARAM>(Fixture.Hwnd()), -1);
 	REQUIRE(nCalls == 1);
+}
+
+namespace
+{
+	void press_left(HWND _hWnd, POINT _At, UINT _nMessage)
+	{
+		::SendMessageW(_hWnd, _nMessage, _nMessage == WM_LBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(_At.x, _At.y));
+	}
+
+	void move_held(HWND _hWnd, POINT _At)
+	{
+		::SendMessageW(_hWnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(_At.x, _At.y));
+	}
+
+	bool stays(C_TEXT_EDITOR& _Editor, float _fScroll)
+	{
+		return(!pynote::harness::wait_until([&_Editor, _fScroll]()
+			{
+				pynote::harness::drain_messages();
+				return(_Editor.HorizontalOffsetDip() != _fScroll);
+			}, std::chrono::milliseconds(250)));
+	}
+
+	// 화면 x 가 [_nFrom, _nTo) 에 드는 첫 위치다.
+	std::size_t position_in(C_EDITOR& _Editor, int _nFrom, int _nTo)
+	{
+		for (std::size_t i = 0; i <= _Editor.Editor.PlainText().size(); ++i)
+		{
+			const int nX = _Editor.Point(i).x;
+			if (nX >= _nFrom && nX < _nTo) { return(i); }
+		}
+		FAIL("화면 안에 그런 위치가 없다");
+		return(0);
+	}
+
+	// 커서 자리 _nAt 의 x 가 클라이언트 폭보다 1px 넓어지게 창을 줄인다. 오른쪽 끝을 누르면 그 자리다.
+	void put_just_outside(C_EDITOR& _Editor, std::size_t _nAt)
+	{
+		const float fScroll = _Editor.Editor.HorizontalOffsetDip();
+		const int nShrink = _Editor.Client().cx - (_Editor.Point(_nAt).x - 1);
+		RECT Window{};
+		REQUIRE(::GetWindowRect(_Editor.Hwnd(), &Window) != FALSE);
+		REQUIRE(::SetWindowPos(_Editor.Hwnd(), nullptr, 0, 0, Window.right - Window.left - nShrink,
+			Window.bottom - Window.top, SWP_NOMOVE | SWP_NOZORDER) != FALSE);
+		REQUIRE(_Editor.Editor.HorizontalOffsetDip() == fScroll);
+		REQUIRE(_Editor.Point(_nAt).x == _Editor.Client().cx + 1);
+	}
+}
+
+// 대응 원본 없음. 원본 replace_all 을 잰 값(probes/par2_edfix-a_probe.py f1): U+FEFF 가 일치 뒤나 바꿀 글 앞에 있다.
+TEST_CASE("W5 replace all keeps a byte order mark after a match and at the head of the replacement", "[W5-find][WTL-CAP-FI-093]")
+{
+	struct S_CASE
+	{
+		const wchar_t* pText;
+		const wchar_t* pWith;
+		std::size_t nCount;
+		const wchar_t* pResult;
+		std::size_t nRedo;
+	};
+	const S_CASE Cases[] =
+	{
+		{ L"1,2,\uFEFF3,4,5", L"", 4, L"12\uFEFF345", 5 },
+		{ L"1,2,3,4,5", L"\uFEFF\uFEFF\uFEFF", 4, L"1\uFEFF\uFEFF2\uFEFF\uFEFF3\uFEFF\uFEFF4\uFEFF\uFEFF5", 12 },
+		{ L"1,2,3,4", L"\uFEFF\uFEFF;", 3, L"1\uFEFF;2\uFEFF;3\uFEFF;4", 9 },
+	};
+	C_EDITOR Fixture;
+	int nRow = 0;
+	for (const S_CASE& Case : Cases)
+	{
+		INFO("row " << nRow++);
+		Fixture.Load(Case.pText, 0);
+		REQUIRE(Fixture.Editor.ReplaceAll(L",", Case.pWith, false) == Case.nCount);
+		CHECK(Fixture.Text() == Case.pResult);
+		REQUIRE(Fixture.Editor.Undo());
+		CHECK(Fixture.Text() == Case.pText);
+		REQUIRE(Fixture.Editor.Redo());
+		CHECK(Fixture.Text() == Case.pResult);
+		CHECK(Fixture.Selection() == std::make_pair(Case.nRedo, Case.nRedo));
+	}
+}
+
+// 대응 원본 없음. 원본은 새 커서(0)에서 편집 묶음을 연다(probes/par2_edfix-a_probe.py f8, probe4.py).
+TEST_CASE("W5 undoing a replace all puts the cursor at the start when the first match is further on",
+	"[W5-find][WTL-CAP-FI-093][WTL-CAP-TI-008]")
+{
+	struct S_CASE
+	{
+		const wchar_t* pText;
+		const wchar_t* pFind;
+		const wchar_t* pWith;
+		const wchar_t* pResult;
+		std::size_t nRedo;
+	};
+	const S_CASE Cases[] =
+	{
+		{ L"xx aa yy aa zz", L"aa", L"b", L"xx b yy b zz", 9 },
+		{ L"xaaaa", L"aa", L"", L"x", 1 },
+		{ L"\n\naa", L"aa", L"", L"\n\n", 2 },
+	};
+	C_EDITOR Fixture;
+	int nRow = 0;
+	for (const S_CASE& Case : Cases)
+	{
+		INFO("row " << nRow++);
+		Fixture.Load(Case.pText, std::wstring_view(Case.pText).size());
+		REQUIRE(Fixture.Editor.ReplaceAll(Case.pFind, Case.pWith, false) > 0);
+		REQUIRE(Fixture.Text() == Case.pResult);
+		REQUIRE(Fixture.Editor.Undo());
+		CHECK(Fixture.Text() == Case.pText);
+		CHECK(Fixture.Selection() == std::make_pair<std::size_t, std::size_t>(0, 0));
+		REQUIRE(Fixture.Editor.Redo());
+		CHECK(Fixture.Selection() == std::make_pair(Case.nRedo, Case.nRedo));
+	}
+
+	// 뒤이은 타자가 붙어도 커서 자리는 남는다.
+	Fixture.Load(L"x aa y aa", 0);
+	REQUIRE(Fixture.Editor.ReplaceAll(L"aa", L"bb", false) == 2);
+	Fixture.Editor.SetCursorPosition(9);
+	type_text(Fixture.Hwnd(), L"cd");
+	REQUIRE(Fixture.Editor.Undo());
+	REQUIRE(Fixture.Text() == L"x aa y aa");
+	REQUIRE(Fixture.Selection() == std::make_pair<std::size_t, std::size_t>(0, 0));
+}
+
+// 대응 원본 없음. 원본은 맞붙은 일치를 지우기만 하면 한 명령으로 합친다(probes/par2_edfix-a_probe.py f8).
+TEST_CASE("W5 undoing a replace all that only deletes puts the cursor after the adjacent matches",
+	"[W5-find][WTL-CAP-FI-093][WTL-CAP-TI-008]")
+{
+	struct S_CASE
+	{
+		const wchar_t* pText;
+		const wchar_t* pFind;
+		const wchar_t* pWith;
+		std::size_t nCount;
+		const wchar_t* pResult;
+		std::size_t nUndo, nRedo;
+	};
+	const S_CASE Cases[] =
+	{
+		{ L"aaaa", L"aa", L"", 2, L"", 4, 0 },
+		{ L"aaaaaa b aa", L"aa", L"", 4, L" b ", 6, 3 },
+		{ L"aaaa", L"aa", L"\uFEFF", 2, L"", 4, 0 },
+		{ L"kk\uFF21", L"k", L"", 2, L"\uFF21", 2, 0 },
+		{ L"aa\naa", L"aa", L"", 2, L"\n", 2, 1 },
+		{ L"k k", L"k", L"", 2, L" ", 1, 1 },
+		{ L"aaaa", L"aa", L"c", 2, L"cc", 2, 2 },
+	};
+	C_EDITOR Fixture;
+	int nRow = 0;
+	for (const S_CASE& Case : Cases)
+	{
+		INFO("row " << nRow++);
+		Fixture.Load(Case.pText, 0);
+		REQUIRE(Fixture.Editor.ReplaceAll(Case.pFind, Case.pWith, false) == Case.nCount);
+		REQUIRE(Fixture.Text() == Case.pResult);
+		REQUIRE(Fixture.Editor.Undo());
+		CHECK(Fixture.Text() == Case.pText);
+		CHECK(Fixture.Selection() == std::make_pair(Case.nUndo, Case.nUndo));
+		REQUIRE(Fixture.Editor.Redo());
+		CHECK(Fixture.Text() == Case.pResult);
+		CHECK(Fixture.Selection() == std::make_pair(Case.nRedo, Case.nRedo));
+	}
+}
+
+// 대응 원본 없음. 원본 ensureCursorVisible 은 화면 안의 커서를 두고, 밖이면 가운데에 둔다(probe.py f2).
+TEST_CASE("W5 a visible caret does not move the view and a hidden one is centred when wrap is off",
+	"[W5-find][WTL-CAP-FI-028]")
+{
+	C_EDITOR Fixture(true);
+	C_TEXT_EDITOR& Editor = Fixture.Editor;
+	Fixture.Load(std::wstring(300, L'w'), 0);
+	Editor.SetWrap(false);
+	for (int i = 0; i < 30; ++i) { Fixture.HScroll(SB_LINERIGHT); }
+	const float fScroll = Editor.HorizontalOffsetDip();
+	REQUIRE(fScroll == Catch::Approx(600.0f));
+	const SIZE Client = Fixture.Client();
+	const int nInset = ::MulDiv(16, static_cast<int>(::GetDpiForWindow(Fixture.Hwnd())), 96);
+	// 좌우 여백 안이지만 화면에 보이는 자리를 눌러도 화면과 선택이 그대로다.
+	const std::size_t nRight = position_in(Fixture, Client.cx - nInset, Client.cx - 1);
+	const std::size_t nLeft = position_in(Fixture, 1, nInset);
+	for (const std::size_t nAt : { nRight, nLeft })
+	{
+		INFO("위치 " << nAt);
+		const POINT Point = Fixture.Point(nAt);
+		press_left(Fixture.Hwnd(), Point, WM_LBUTTONDOWN);
+		for (int i = 0; i < 5; ++i) { move_held(Fixture.Hwnd(), Point); }
+		CHECK(Editor.HorizontalOffsetDip() == fScroll);
+		CHECK(Fixture.Selection() == std::make_pair(nAt, nAt));
+		press_left(Fixture.Hwnd(), Point, WM_LBUTTONUP);
+	}
+
+	// 키로 오른쪽 끝을 넘으면 그때 커서를 가운데에 둔다.
+	Editor.SetCursorPosition(nRight);
+	REQUIRE(Editor.HorizontalOffsetDip() == fScroll);
+	while (Fixture.Point(Editor.CursorPosition() + 1).x < Client.cx)
+	{
+		press(Fixture.Hwnd(), VK_RIGHT);
+		REQUIRE(Editor.HorizontalOffsetDip() == fScroll);
+	}
+	press(Fixture.Hwnd(), VK_RIGHT);
+	CHECK(std::abs(Fixture.Point(Editor.CursorPosition()).x - Client.cx / 2) <= 2);
+}
+
+// 대응 원본 없음. 원본은 누름만 커서를 보이게 하고 끌기·두 번 누름·선택 안 놓기는 화면을 둔다(probe2.py, probe3.py).
+TEST_CASE("W5 a press shows a hidden caret but selecting with the mouse does not move the view when wrap is off",
+	"[W5-find][WTL-CAP-FI-028]")
+{
+	C_EDITOR Fixture(true);
+	C_TEXT_EDITOR& Editor = Fixture.Editor;
+	Fixture.Load(std::wstring(300, L'w'), 0);
+	Editor.SetWrap(false);
+	for (int i = 0; i < 30; ++i) { Fixture.HScroll(SB_LINERIGHT); }
+	const float fScroll = Editor.HorizontalOffsetDip();
+	const std::size_t nAt = position_in(Fixture, 300, 340);
+	put_just_outside(Fixture, nAt);
+	const HWND hEditor = Fixture.Hwnd();
+	const int nY = Fixture.Point(nAt).y;
+	const POINT Edge{ Fixture.Client().cx - 1, nY };
+	const POINT Inner{ 100, nY };
+
+	press_left(hEditor, Inner, WM_LBUTTONDOWN);
+	const std::size_t nStart = Editor.CursorPosition();
+	move_held(hEditor, Edge);
+	CHECK(Fixture.Selection() == std::make_pair(nStart, nAt));
+	CHECK(Editor.HorizontalOffsetDip() == fScroll);
+	press_left(hEditor, Edge, WM_LBUTTONUP);
+	CHECK(Editor.HorizontalOffsetDip() == fScroll);
+
+	press_left(hEditor, Inner, WM_LBUTTONDBLCLK);
+	CHECK(Fixture.Selection() == std::make_pair<std::size_t, std::size_t>(0, 300));
+	CHECK(Editor.HorizontalOffsetDip() == fScroll);
+	press_left(hEditor, Inner, WM_LBUTTONUP);
+
+	// 선택 안을 눌렀다 놓으면 접히고 화면은 그대로다.
+	press_left(hEditor, Edge, WM_LBUTTONDOWN);
+	press_left(hEditor, Edge, WM_LBUTTONUP);
+	CHECK(Fixture.Selection() == std::make_pair(nAt, nAt));
+	CHECK(Editor.HorizontalOffsetDip() == fScroll);
+
+	// 선택이 없는 누름은 가려진 커서를 가운데로 데려온다.
+	press_left(hEditor, Edge, WM_LBUTTONDOWN);
+	CHECK(Editor.HorizontalOffsetDip() != fScroll);
+	CHECK(std::abs(Fixture.Point(nAt).x - Fixture.Client().cx / 2) <= 2);
+	press_left(hEditor, Edge, WM_LBUTTONUP);
+}
+
+// 대응 원본 없음. 원본 QPlainTextEdit.find 뒤의 가로 위치(probes/par2_edfix-a_probe.py f6): 커서가 가운데다.
+TEST_CASE("W5 a match found off screen is centred when wrap is off", "[W5-find][WTL-CAP-FI-090][WTL-CAP-FI-028]")
+{
+	C_EDITOR Fixture(true);
+	C_TEXT_EDITOR& Editor = Fixture.Editor;
+	const std::wstring sText = std::wstring(100, L'w') + L"needle" + std::wstring(150, L'w') + L"needle"
+		+ std::wstring(50, L'w');
+	Fixture.Load(sText, 0);
+	Editor.SetWrap(false);
+	const SIZE Client = Fixture.Client();
+	// 앞으로 두 번, 왼쪽으로 벗어난 앞 일치로 되돌아온다.
+	for (const bool bBackwards : { false, false, true })
+	{
+		REQUIRE(Editor.FindText(L"needle", bBackwards, false));
+		CHECK(Fixture.Point(Editor.Anchor()).x >= 0);
+		CHECK(std::abs(Fixture.Point(Editor.CursorPosition()).x - Client.cx / 2) <= 2);
+	}
+	REQUIRE(Editor.Anchor() == 100);
+	// 이미 보이는 일치는 화면을 두고 고른다.
+	const float fScroll = Editor.HorizontalOffsetDip();
+	REQUIRE(Editor.FindText(L"w", false, false));
+	REQUIRE(Editor.HorizontalOffsetDip() == fScroll);
+}
+
+// 대응 원본 없음. 원본 QPlainTextEdit 는 화면 밖으로 끌어 둔 동안 좌우로도 밀고, 놓을 때 커서를 보인다(probe.py f7).
+TEST_CASE("W5 a selection held outside a side edge keeps scrolling sideways when wrap is off",
+	"[W5-find][WTL-CAP-FI-028]")
+{
+	C_EDITOR Fixture(true);
+	C_TEXT_EDITOR& Editor = Fixture.Editor;
+	Fixture.Load(std::wstring(600, L'w'), 0);
+	Editor.SetWrap(false);
+	const HWND hEditor = Fixture.Hwnd();
+	const SIZE Client = Fixture.Client();
+	const int nY = Fixture.Point(0).y;
+	const POINT Inner{ 100, nY };
+	const POINT Right{ Client.cx + 60, nY };
+	const POINT Left{ -60, nY };
+	const auto reaches = [&](auto _Predicate)
+	{
+		return(pynote::harness::wait_until([&]()
+			{
+				pynote::harness::drain_messages();
+				return(_Predicate(Editor.HorizontalOffsetDip()));
+			}, std::chrono::milliseconds(3000)));
+	};
+
+	press_left(hEditor, Inner, WM_LBUTTONDOWN);
+	const std::size_t nPressed = Editor.CursorPosition();
+	move_held(hEditor, Right);
+	// 끌기 이동 자체는 화면을 옮기지 않는다.
+	REQUIRE(Editor.HorizontalOffsetDip() == 0.0f);
+	const std::size_t nFirst = Editor.CursorPosition();
+	REQUIRE(reaches([](float _fScroll) { return(_fScroll >= 100.0f); }));
+	REQUIRE(Editor.CursorPosition() > nFirst);
+	REQUIRE(Editor.Anchor() == nPressed);
+	// 안으로 돌아오면 멈춘다.
+	move_held(hEditor, Inner);
+	REQUIRE(stays(Editor, Editor.HorizontalOffsetDip()));
+	// 멈춘 뒤 놓으면 화면을 두고, 밖에서 놓으면 커서를 보인다.
+	move_held(hEditor, Right);
+	const float fBefore = Editor.HorizontalOffsetDip();
+	REQUIRE(reaches([fBefore](float _fScroll) { return(_fScroll >= fBefore + 200.0f); }));
+	press_left(hEditor, Right, WM_LBUTTONUP);
+	CHECK(std::abs(Fixture.Point(Editor.CursorPosition()).x - Client.cx / 2) <= 2);
+	const float fReleased = Editor.HorizontalOffsetDip();
+	REQUIRE(stays(Editor, fReleased));
+
+	// 왼쪽. 선택 안을 누르면 글 끌기가 되므로 먼저 접는다.
+	Editor.SetCursorPosition(Editor.CursorPosition());
+	REQUIRE(Editor.HorizontalOffsetDip() == fReleased);
+	press_left(hEditor, Inner, WM_LBUTTONDOWN);
+	move_held(hEditor, Left);
+	REQUIRE(reaches([fReleased](float _fScroll) { return(_fScroll <= fReleased - 100.0f); }));
+	press_left(hEditor, Left, WM_LBUTTONUP);
+}
+
+// 대응 원본 없음. 원본은 페이지를 새로 만든다. 같은 객체를 다시 여는 이식은 새 컨트롤에 글꼴을 줘야 한다.
+TEST_CASE("W5 find bar gives its font to the controls of a second initialisation", "[W5-find][WTL-CAP-FI-090]")
+{
+	C_EDITOR Fixture;
+	C_FIND_BAR Bar;
+	for (int i = 0; i < 2; ++i)
+	{
+		INFO("초기화 " << i);
+		REQUIRE(Bar.Init(Fixture.Host(), Fixture.Editor, 4001, 4002));
+		const HWND hClose = ::GetDlgItem(::GetParent(Bar.FindHwnd()), C_FIND_BAR::CONTROL_CLOSE);
+		REQUIRE(hClose != nullptr);
+		for (const HWND hControl : { Bar.FindHwnd(), Bar.ReplaceHwnd(), hClose })
+		{
+			CHECK(::SendMessageW(hControl, WM_GETFONT, 0, 0) != 0);
+		}
+	}
+}
+
+// 대응 원본 없음. 원본 QLineEdit 는 붙여 넣은 줄바꿈을 담는다. 그 글로 찾고 바꾼 결과를 잰 값(probe.py f4).
+TEST_CASE("W5 find fields keep pasted line breaks and find and replace with them like the original",
+	"[W5-find][WTL-CAP-FI-090][WTL-CAP-FI-092][WTL-CAP-FI-093]")
+{
+	C_FIND_PAGE Fixture;
+	Fixture.Attach(L"1,2,3");
+	Fixture.Page().ShowFind(true);
+	const HWND hOwner = Fixture.Parent().hwnd();
+	const auto paste = [](HWND _hEdit)
+	{
+		::SetWindowTextW(_hEdit, L"");
+		::SendMessageW(_hEdit, WM_PASTE, 0, 0);
+		return(window_text(_hEdit));
+	};
+
+	set_clipboard_text(hOwner, L"x\r\ny");
+	CHECK(paste(Fixture.Find()) == L"x\r\ny");
+	::SetWindowTextW(Fixture.Find(), L"");
+	::SetFocus(Fixture.Find());
+	press(Fixture.Find(), 'V', KEY_CTRL, 0x16);
+	CHECK(window_text(Fixture.Find()) == L"x\r\ny");
+	::SetWindowTextW(Fixture.Find(), L"");
+	press(Fixture.Find(), VK_INSERT, KEY_SHIFT);
+	CHECK(window_text(Fixture.Find()) == L"x\r\ny");
+	set_clipboard_text(hOwner, L"plain");
+	CHECK(paste(Fixture.Find()) == L"plain");
+
+	// 바꿀 글의 줄바꿈은 문단이 된다.
+	set_clipboard_text(hOwner, L"\r\n");
+	CHECK(paste(Fixture.Replace()) == L"\r\n");
+	::SetWindowTextW(Fixture.Find(), L",");
+	Fixture.Click(C_FIND_BAR::CONTROL_REPLACE_ALL);
+	REQUIRE(Fixture.Editor().PlainText() == L"1\n2\n3");
+
+	// 줄바꿈이 든 찾을 말은 어디에도 없고, 문단을 넘는 선택과도 같지 않다.
+	set_clipboard_text(hOwner, L"1\n2");
+	CHECK(paste(Fixture.Find()) == L"1\n2");
+	::SetWindowTextW(Fixture.Replace(), L"Q");
+	::SendMessageW(Fixture.Hwnd(), EM_SETSEL, 0, 3);
+	Fixture.Click(C_FIND_BAR::CONTROL_REPLACE);
+	CHECK(Fixture.Editor().PlainText() == L"1\n2\n3");
+	CHECK(Fixture.Selection() == std::make_pair<std::size_t, std::size_t>(0, 0));
+	::SendMessageW(Fixture.Hwnd(), EM_SETSEL, 4, 4);
+	Fixture.Click(C_FIND_BAR::CONTROL_NEXT);
+	CHECK(Fixture.Selection() == std::make_pair<std::size_t, std::size_t>(0, 0));
+}
+
+// 대응 원본 없음. 클립보드 기록 같은 다른 쪽이 잠깐 잡고 있어도 줄바꿈이 잘리지 않는다.
+TEST_CASE("W5 find fields keep a pasted line break while the clipboard is briefly held", "[W5-find][WTL-CAP-FI-090]")
+{
+	C_FIND_PAGE Fixture;
+	Fixture.Attach(L"1,2,3");
+	Fixture.Page().ShowFind(true);
+	set_clipboard_text(Fixture.Parent().hwnd(), L"\r\n");
+	std::atomic<bool> bHeld{ false };
+	std::thread Holder([&bHeld]()
+		{
+			for (int i = 0; i < 200 && ::OpenClipboard(nullptr) == FALSE; ++i) { ::Sleep(5); }
+			bHeld = true;
+			::Sleep(25);
+			::CloseClipboard();
+		});
+	while (!bHeld) { ::Sleep(1); }
+	::SendMessageW(Fixture.Find(), WM_PASTE, 0, 0);
+	Holder.join();
+	CHECK(window_text(Fixture.Find()) == L"\r\n");
+}
+
+// 대응 원본 없음. 원본 QLineEdit 의 Ctrl+Backspace·Ctrl+Delete 를 잰 표(probes/par2_edfix-a_probe.py f5).
+TEST_CASE("W5 find fields delete a word with control backspace and control delete",
+	"[W5-find][WTL-CAP-FI-090][WTL-CAP-TI-020]")
+{
+	struct S_CASE
+	{
+		const wchar_t* pText;
+		DWORD nStart, nEnd;
+		UINT nKey;
+		unsigned nModifiers;
+		const wchar_t* pResult;
+		DWORD nResult;
+	};
+	const S_CASE Cases[] =
+	{
+		{ L"alpha beta", 10, 10, VK_BACK, KEY_CTRL, L"alpha ", 6 },
+		{ L"alpha beta", 0, 0, VK_BACK, KEY_CTRL, L"alpha beta", 0 },
+		{ L"alpha beta", 10, 10, VK_DELETE, KEY_CTRL, L"alpha beta", 10 },
+		{ L"alpha beta gamma", 0, 0, VK_DELETE, KEY_CTRL, L"beta gamma", 0 },
+		{ L"alpha beta gamma", 7, 9, VK_BACK, KEY_CTRL, L"alpha ba gamma", 7 },
+		{ L"alpha beta gamma", 7, 9, VK_DELETE, KEY_CTRL, L"alpha ba gamma", 7 },
+		{ L"alpha beta gamma", 6, 6, VK_DELETE, KEY_CTRL | KEY_SHIFT, L"alpha beta gamma", 6 },
+		{ L"alpha beta", 6, 6, VK_BACK, KEY_CTRL | KEY_SHIFT, L"beta", 0 },
+		{ L"a.b,c d", 5, 5, VK_BACK, KEY_CTRL, L"a.b, d", 4 },
+		{ L"ab... cd", 5, 5, VK_BACK, KEY_CTRL, L"ab cd", 2 },
+		{ L"foo_bar baz", 0, 0, VK_DELETE, KEY_CTRL, L"baz", 0 },
+		{ L"  lead", 6, 6, VK_BACK, KEY_CTRL, L"  ", 2 },
+		{ L"x   y", 5, 5, VK_BACK, KEY_CTRL, L"x   ", 4 },
+		{ L"\uAC00\uB098 \uB2E4\uB77C\uB9C8. xy", 6, 6, VK_BACK, KEY_CTRL, L"\uAC00\uB098 . xy", 3 },
+		{ L"a\u00A0b", 3, 3, VK_BACK, KEY_CTRL, L"a\u00A0", 2 },
+		{ L"a\u2003b", 0, 0, VK_DELETE, KEY_CTRL, L"b", 0 },
+	};
+	C_FIND_PAGE Fixture;
+	Fixture.Attach(L"alpha");
+	Fixture.Page().ShowFind(true);
+	for (const HWND hEdit : { Fixture.Find(), Fixture.Replace() })
+	{
+		::SetFocus(hEdit);
+		int nRow = 0;
+		for (const S_CASE& Case : Cases)
+		{
+			INFO("row " << nRow++);
+			::SetWindowTextW(hEdit, Case.pText);
+			::SendMessageW(hEdit, EM_SETSEL, Case.nStart, Case.nEnd);
+			// 실제 키 입력은 Ctrl+Backspace 에 DEL(0x7F) 문자를 함께 낸다.
+			press(hEdit, Case.nKey, Case.nModifiers, Case.nKey == VK_BACK ? L'\x7F' : L'\0');
+			CHECK(window_text(hEdit) == Case.pResult);
+			DWORD nStart = 99;
+			DWORD nEnd = 99;
+			::SendMessageW(hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&nStart), reinterpret_cast<LPARAM>(&nEnd));
+			CHECK(nStart == Case.nResult);
+			CHECK(nEnd == Case.nResult);
+		}
+	}
 }
