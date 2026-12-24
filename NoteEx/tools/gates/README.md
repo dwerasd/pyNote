@@ -862,6 +862,20 @@ owner 세 갈래를 각각 지키는 것과 맞춘다).
 
 ---
 
+# 다중 창 수명주기 스모크 — `FocusModeHidesAndRestoresShell` 문서 목록 기대값 개정 (W7, 2026-12-24)
+
+- 변경: `multiwindow_lifecycle_smoke.ps1` 의 G4-8 술어가 보는 문서 목록 창을 임시 창 `NoteExDocumentListShell`
+  에서 실제 창 `NoteExDocumentListDialog` 로 바꿨다. 이 창은 시작할 때 없으므로 문서 목록 명령(112)으로 연
+  뒤 F11 을 누른다. 집중 모드를 푼 뒤의 기대는 "목록이 다시 보인다"에서 "목록이 숨은 채다"로 바뀌었다.
+  메뉴·상태 표시줄·체크 상태의 기대와 나머지 36 술어는 그대로다(37 술어 집합 불변).
+- 근거: 원본 `MainWindow._set_focus_mode` 는 켤 때 목록을 숨기기만 하고 끌 때 다시 띄우지 않는다. 임시 창은
+  실제 문서 목록 창이 연결되면서 없어졌다. 기대값 변경은 게이트 의미 변경이므로 사용자 확인을 거쳤다
+  (2026-12-24 15:02 전용 봇 ask 응답 "원본대로 고침 (권장)").
+- 실패는 무슨 뜻인가: 이 술어만 False 면 문서 목록 명령이 창을 띄우지 못했거나, F11 이 메뉴·상태 표시줄·목록을
+  숨기고 되돌리는 순서가 깨진 것이다.
+
+---
+
 # 시험 이식 대장 게이트 (check_test_port_register.py)
 
 `check_test_port_register.py` 는 시험 이식 대장의 **행 집합을 동결 manifest 에 묶는다.** baseline 블록은

@@ -987,10 +987,19 @@ try {
         [NoteExWindowProbe]::ClassNameOf($searchQuery) -eq 'Edit' -and
         [NoteExWindowProbe]::FocusedWindow($searchWindow) -eq $searchQuery
 
-    # G4-8: F11 이 메뉴/상태 HWND/문서 목록 셸을 함께 감추고 체크 상태를 뒤집었다가 되돌린다.
+    # G4-8: F11 이 메뉴/상태 HWND/문서 목록을 함께 감추고 체크 상태를 뒤집었다가 되돌린다.
+    # 문서 목록은 명령(112)으로 열고, 원본처럼 집중 모드를 풀어도 다시 나타나지 않는다.
     # 집중 모드에서는 메뉴가 창에서 떼어지므로 체크 상태는 붙잡아 둔 HMENU 로 읽는다.
+    if (-not [NoteExWindowProbe]::PostMessage($shellWindow, 0x0111, [UIntPtr]112, [IntPtr]::Zero)) {
+        throw 'Failed to post the document list command'
+    }
+    $null = Wait-Condition {
+        $candidate =
+            [NoteExWindowProbe]::OwnedWindowByClass($shell.Id, $shellWindow, 'NoteExDocumentListDialog')
+        return ($candidate -ne [IntPtr]::Zero -and [NoteExWindowProbe]::IsWindowVisible($candidate))
+    }
     $documentShell =
-        [NoteExWindowProbe]::OwnedWindowByClass($shell.Id, $shellWindow, 'NoteExDocumentListShell')
+        [NoteExWindowProbe]::OwnedWindowByClass($shell.Id, $shellWindow, 'NoteExDocumentListDialog')
     $focusModeReady = $documentShell -ne [IntPtr]::Zero -and
         [NoteExWindowProbe]::IsWindowVisible($documentShell) -and
         [NoteExWindowProbe]::IsWindowVisible($status) -and
@@ -1010,7 +1019,7 @@ try {
     $predicates.FocusModeHidesAndRestoresShell =
         $focusModeReady -and $focusModeHides -and $focusModeLeft -and
         [NoteExWindowProbe]::IsWindowVisible($status) -and
-        [NoteExWindowProbe]::IsWindowVisible($documentShell) -and
+        -not [NoteExWindowProbe]::IsWindowVisible($documentShell) -and
         ([NoteExWindowProbe]::CommandState($runtimeMenu, [uint32]124) -band 0x0008) -eq 0
 
     # G4-9: 재시작이 구조화된 페이지 UI 상태를 되살린다. 분할 크기는 사용자 드래그로만 바뀌므로
