@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -35,6 +36,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "NoteExCore")
@@ -372,10 +374,61 @@ namespace
 		return(MAKELPARAM(Item.left + 8, (Item.top + Item.bottom) / 2));
 	}
 
+	void click(HWND _hList, LPARAM _lPoint)
+	{
+		send_message(_hList, WM_LBUTTONDOWN, MK_LBUTTON, _lPoint);
+		send_message(_hList, WM_LBUTTONUP, 0, _lPoint);
+	}
+
+	// 실제 두 번 누름의 메시지 순서 그대로다: 누름, 뗌, 두 번 누름, 뗌.
 	void double_click(HWND _hList, LPARAM _lPoint)
 	{
+		click(_hList, _lPoint);
 		send_message(_hList, WM_LBUTTONDBLCLK, MK_LBUTTON, _lPoint);
 		send_message(_hList, WM_LBUTTONUP, 0, _lPoint);
+	}
+
+	LRESULT cursel(HWND _hList) { return(send_message(_hList, LB_GETCURSEL, 0, 0)); }
+	LRESULT top_index(HWND _hList) { return(send_message(_hList, LB_GETTOPINDEX, 0, 0)); }
+
+	// 아래가 잘린 행의 보이는 부분 가운데 점이다.
+	LPARAM partly_visible_point(HWND _hList, int _nRow)
+	{
+		RECT Item{};
+		REQUIRE(send_message(_hList, LB_GETITEMRECT, static_cast<WPARAM>(_nRow),
+			reinterpret_cast<LPARAM>(&Item)) != LB_ERR);
+		RECT Client{};
+		::GetClientRect(_hList, &Client);
+		REQUIRE(Item.top + 4 < Client.bottom);
+		REQUIRE(Item.bottom > Client.bottom);
+		return(MAKELPARAM(Item.left + 8, (Item.top + Client.bottom) / 2));
+	}
+
+	// 이 스레드의 키 상태만 바꾼다(실제 입력 아님). 범위를 벗어나면 되돌린다.
+	class C_HELD_KEY
+	{
+	public:
+		explicit C_HELD_KEY(int _nKey)
+		{
+			REQUIRE(::GetKeyboardState(m_Saved) != FALSE);
+			BYTE State[256]{};
+			std::memcpy(State, m_Saved, sizeof(State));
+			State[_nKey] = 0x80;
+			REQUIRE(::SetKeyboardState(State) != FALSE);
+		}
+		~C_HELD_KEY() { ::SetKeyboardState(m_Saved); }
+		C_HELD_KEY(const C_HELD_KEY&) = delete;
+		C_HELD_KEY& operator=(const C_HELD_KEY&) = delete;
+
+	private:
+		BYTE m_Saved[256]{};
+	};
+
+	RECT work_area_of(HWND _hWnd)
+	{
+		MONITORINFO Info{ sizeof(Info) };
+		REQUIRE(::GetMonitorInfoW(::MonitorFromWindow(_hWnd, MONITOR_DEFAULTTONEAREST), &Info) != FALSE);
+		return(Info.rcWork);
 	}
 }
 
@@ -1227,4 +1280,336 @@ TEST_CASE("제품용 문서 대화상자는 아니요가 기본이고 취소는 
 	Prompts.Message(Owner.hwnd(), shell::E_DOCUMENT_MESSAGE::Warning, L"문서 작업 실패", L"본문");
 	REQUIRE(sTitle == L"문서 작업 실패");
 	REQUIRE(g_nDialogsSeen == 7);
+}
+
+TEST_CASE("일부만 보이는 행의 두 번 누름은 누른 문서를 열고 목록을 밀지 않는다", "[w7-document-navigator]")
+{
+	// 3개는 뒤에 행이 없고 4개는 뒤에 행이 있다.
+	for (const int nCount : { 3, 4 })
+	{
+		CAPTURE(nCount);
+		C_FIXTURE Fixture;
+		for (int nIndex = 0; nIndex < nCount; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+		C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+		Dialog.Open();
+		C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+		const HWND hList = Navigator.ListHwnd();
+		::SetFocus(hList);
+		const Ids Visible = Navigator.VisibleDocumentIds();
+
+		double_click(hList, partly_visible_point(hList, 2));
+
+		CHECK(Fixture.m_Events == Ids{ "open:" + Visible[2], "open:" + Visible[2] });
+		CHECK(Navigator.CurrentDocumentId() == Visible[2]);
+		CHECK(cursel(hList) == 2);
+		CHECK(top_index(hList) == 0);
+	}
+}
+
+TEST_CASE("일부만 보이는 행을 누른 채 1px 움직여도 이웃 행으로 넘어가지 않는다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	for (int nIndex = 0; nIndex < 4; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	::SetFocus(hList);
+	const Ids Visible = Navigator.VisibleDocumentIds();
+	const LPARAM lPoint = partly_visible_point(hList, 2);
+	const int nX = static_cast<short>(LOWORD(lPoint));
+	const int nY = static_cast<short>(HIWORD(lPoint));
+
+	send_message(hList, WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+	CHECK(top_index(hList) == 0);
+	CHECK(cursel(hList) == 2);
+	for (const int nMoved : { nY + 1, nY, nY - 1 })
+	{
+		send_message(hList, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(nX, nMoved));
+		CHECK(cursel(hList) == 2);
+		CHECK(top_index(hList) == 0);
+	}
+	send_message(hList, WM_LBUTTONUP, 0, MAKELPARAM(nX, nY - 1));
+
+	CHECK(cursel(hList) == 2);
+	CHECK(top_index(hList) == 0);
+	CHECK(Navigator.CurrentDocumentId() == Visible[2]);
+}
+
+TEST_CASE("오른쪽 누름은 목록을 밀지 않고 누른 행을 고른다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	for (int nIndex = 0; nIndex < 4; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	::SetFocus(hList);
+	const Ids Visible = Navigator.VisibleDocumentIds();
+
+	send_message(hList, WM_RBUTTONDOWN, MK_RBUTTON, partly_visible_point(hList, 2));
+	CHECK(cursel(hList) == 2);
+	CHECK(top_index(hList) == 0);
+	CHECK(Navigator.CurrentDocumentId() == Visible[2]);
+
+	// 초점이 없는 밀린 목록에서는 초점을 받는 처리가 맨 위로 되돌리기 전의 행을 골라야 한다.
+	select_row(Navigator, -1);
+	::SetFocus(Navigator.SearchHwnd());
+	send_message(hList, LB_SETTOPINDEX, 1, 0);
+	REQUIRE(top_index(hList) == 1);
+	send_message(hList, WM_RBUTTONDOWN, MK_RBUTTON, row_point(hList, 1));
+	CHECK(cursel(hList) == 1);
+	CHECK(top_index(hList) == 1);
+	CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+}
+
+TEST_CASE("휴지통에서 열기가 거절된 뒤의 완전 삭제와 복구는 강조된 문서를 겨눈다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	std::vector<std::string> Seeded;
+	for (int nIndex = 0; nIndex < 4; ++nIndex) { Seeded.push_back(Fixture.Seed("doc " + std::to_string(nIndex))); }
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	for (const std::string& sId : Seeded) { REQUIRE(Navigator.TrashDocument(sId).bOk); }
+	Navigator.SetView(V::Trashed);
+	const HWND hList = Navigator.ListHwnd();
+	::SetFocus(hList);
+	const Ids Visible = Navigator.VisibleDocumentIds();
+	REQUIRE(Visible.size() == 4);
+	Fixture.m_Events.clear();
+
+	// 앱은 휴지통 문서의 열기를 거절하므로 창이 그대로 남는다.
+	double_click(hList, partly_visible_point(hList, 2));
+	REQUIRE(Dialog.IsVisible());
+	CHECK(cursel(hList) == 2);
+	press(Navigator, shell::IDC_NAVIGATOR_PURGE);
+	CHECK(Fixture.m_Events == Ids{ "open:" + Visible[2], "open:" + Visible[2], "purge:" + Visible[2] });
+
+	press(Navigator, shell::IDC_NAVIGATOR_RESTORE);
+	CHECK_FALSE(Fixture.Load(Visible[2]).nTrashedAtUs.has_value());
+	CHECK(Fixture.Load(Visible[3]).nTrashedAtUs.has_value());
+}
+
+TEST_CASE("누르고 있거나 누름이 취소돼도 명령 대상은 강조된 문서다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Seed("first");
+	Fixture.Seed("second");
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	::SetFocus(hList);
+	const Ids Visible = Navigator.VisibleDocumentIds();
+	click(hList, row_point(hList, 0));
+	REQUIRE(Navigator.CurrentDocumentId() == Visible[0]);
+
+	// 원본은 누름에서 current 를 바꾼다.
+	send_message(hList, WM_LBUTTONDOWN, MK_LBUTTON, row_point(hList, 1));
+	CHECK(cursel(hList) == 1);
+	CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+	// LISTBOX 는 누름이 취소되면 LBN_SELCHANGE 없이 LBN_SELCANCEL 만 보낸다.
+	send_message(hList, WM_CANCELMODE, 0, 0);
+	CHECK(cursel(hList) == 1);
+	CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+	press(Navigator, shell::IDC_NAVIGATOR_RENAME);
+	REQUIRE(Fixture.m_Inputs.size() == 1);
+	CHECK(Fixture.m_Inputs.back().sInitial == L"first");
+}
+
+TEST_CASE("누른 문서가 아닌 행의 두 번 누름은 열지 않고 선택만 옮긴다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	Fixture.Seed("first");
+	Fixture.Seed("second");
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	::SetFocus(hList);
+
+	// QAbstractItemView 는 누른 항목과 다른 항목의 두 번 누름을 새 누름으로 다룬다.
+	click(hList, row_point(hList, 0));
+	send_message(hList, WM_LBUTTONDBLCLK, MK_LBUTTON, row_point(hList, 1));
+	send_message(hList, WM_LBUTTONUP, 0, row_point(hList, 1));
+	CHECK(Fixture.m_Events.empty());
+	CHECK(cursel(hList) == 1);
+	CHECK(Navigator.CurrentDocumentId() == Navigator.VisibleDocumentIds()[1]);
+
+	// 두 누름 사이에 목록이 바뀌어 같은 자리에 다른 문서가 오면 열지 않는다.
+	click(hList, row_point(hList, 0));
+	const std::string sNew = Fixture.Seed("third");
+	REQUIRE(Navigator.Refresh());
+	REQUIRE(Navigator.VisibleDocumentIds()[0] == sNew);
+	send_message(hList, WM_LBUTTONDBLCLK, MK_LBUTTON, row_point(hList, 0));
+	send_message(hList, WM_LBUTTONUP, 0, row_point(hList, 0));
+	CHECK(Fixture.m_Events.empty());
+	CHECK(cursel(hList) == 0);
+	CHECK(Navigator.CurrentDocumentId() == sNew);
+}
+
+TEST_CASE("Tab 으로 들어온 목록의 첫 이동 키는 선택 없는 current 에서 움직인다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	for (int nIndex = 0; nIndex < 5; ++nIndex) { Fixture.Seed("doc " + std::to_string(nIndex)); }
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+	const Ids Visible = Navigator.VisibleDocumentIds();
+
+	key(Navigator.SearchHwnd(), VK_TAB);
+	key(Navigator.ViewHwnd(), VK_TAB);
+	REQUIRE(::GetFocus() == hList);
+	REQUIRE(cursel(hList) == LB_ERR);
+	REQUIRE(Navigator.CurrentDocumentId() == Visible[0]);
+	key(hList, VK_DOWN);
+	CHECK(cursel(hList) == 1);
+	CHECK(Navigator.CurrentDocumentId() == Visible[1]);
+
+	const auto again = [&]()
+	{
+		select_row(Navigator, -1);
+		::SetFocus(Navigator.SearchHwnd());
+		::SetFocus(hList);
+		REQUIRE(cursel(hList) == LB_ERR);
+		REQUIRE(Navigator.CurrentDocumentId() == Visible[0]);
+	};
+	// 원본은 current 가 움직이지 않는 키로는 선택을 만들지 않는다.
+	for (const UINT nKey : { VK_UP, VK_HOME, VK_PRIOR })
+	{
+		CAPTURE(nKey);
+		again();
+		key(hList, nKey);
+		CHECK(cursel(hList) == LB_ERR);
+		CHECK(Navigator.CurrentDocumentId() == Visible[0]);
+	}
+	again();
+	key(hList, VK_END);
+	CHECK(cursel(hList) == 4);
+	CHECK(Navigator.CurrentDocumentId() == Visible[4]);
+}
+
+TEST_CASE("조합 키가 눌린 Enter 는 기본 단추를 누르지 않고 Ctrl+Tab 은 초점을 옮기지 않는다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	const std::string sId = Fixture.Seed("only");
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	Dialog.Open();
+	C_DOCUMENT_NAVIGATOR& Navigator = Dialog.Navigator();
+	const HWND hList = Navigator.ListHwnd();
+
+	for (const int nModifier : { VK_SHIFT, VK_CONTROL })
+	{
+		CAPTURE(nModifier);
+		for (const HWND hFrom : { Navigator.SearchHwnd(), Navigator.ViewHwnd(), hList })
+		{
+			Fixture.m_Events.clear();
+			Fixture.m_Inputs.clear();
+			::SetFocus(hFrom);
+			const C_HELD_KEY Held(nModifier);
+			key(hFrom, VK_RETURN);
+			CHECK(Fixture.m_Inputs.empty());
+			// 목록의 활성화는 원본도 조합 키와 무관하다.
+			CHECK(Fixture.m_Events == (hFrom == hList ? Ids{ "open:" + sId } : Ids{}));
+		}
+		// 초점이 있는 단추의 Enter 는 조합 키가 있어도 그 단추를 누른다.
+		const HWND hRename = Navigator.ControlHwnd(shell::IDC_NAVIGATOR_RENAME);
+		::SetFocus(hRename);
+		Fixture.m_Inputs.clear();
+		const C_HELD_KEY Held(nModifier);
+		key(hRename, VK_RETURN);
+		CHECK(Fixture.m_Inputs.size() == 1);
+	}
+
+	::SetFocus(Navigator.SearchHwnd());
+	const C_HELD_KEY Held(VK_CONTROL);
+	key(Navigator.SearchHwnd(), VK_TAB);
+	CHECK(::GetFocus() == Navigator.SearchHwnd());
+}
+
+TEST_CASE("문서 목록 창은 소유 창의 모니터에서 만들고 그 창의 DPI 로 크기를 잡는다", "[w7-document-navigator]")
+{
+	C_FIXTURE Fixture;
+	// 주 모니터가 아닌 모니터가 있으면 소유 창을 그리로 옮긴다.
+	RECT Secondary{};
+	const auto find_secondary = [](HMONITOR _hMonitor, HDC, LPRECT, LPARAM _lParam) -> BOOL
+	{
+		MONITORINFO Info{ sizeof(Info) };
+		if (::GetMonitorInfoW(_hMonitor, &Info) && (Info.dwFlags & MONITORINFOF_PRIMARY) == 0)
+		{
+			*reinterpret_cast<RECT*>(_lParam) = Info.rcWork;
+			return(FALSE);
+		}
+		return(TRUE);
+	};
+	::EnumDisplayMonitors(nullptr, nullptr, +find_secondary, reinterpret_cast<LPARAM>(&Secondary));
+	if (::IsRectEmpty(&Secondary))
+	{
+		WARN("모니터가 하나뿐이라 다른 모니터 배치는 확인하지 못한다.");
+	}
+	else
+	{
+		REQUIRE(::SetWindowPos(Fixture.Host(), nullptr, Secondary.left + 40, Secondary.top + 40, 0, 0,
+			SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE);
+	}
+
+	C_DOCUMENT_LIST_DIALOG& Dialog = Fixture.OpenDialog();
+	CHECK(::MonitorFromWindow(Dialog.Hwnd(), MONITOR_DEFAULTTONEAREST) ==
+		::MonitorFromWindow(Fixture.Host(), MONITOR_DEFAULTTONEAREST));
+	RECT Client{};
+	::GetClientRect(Dialog.Hwnd(), &Client);
+	const int nDpi = static_cast<int>(::GetDpiForWindow(Dialog.Hwnd()));
+	CHECK(Client.right == ::MulDiv(314, nDpi, 96));
+	CHECK(Client.bottom == ::MulDiv(359, nDpi, 96));
+}
+
+TEST_CASE("제품용 문서 대화상자는 소유 창 가운데에 뜨고 작업 영역을 벗어나지 않는다", "[w7-document-navigator]")
+{
+	pynote::harness::TestWindow Owner(pynote::harness::TestWindowOptions{ L"W7 prompt center", 400, 300, true });
+	const shell::S_DOCUMENT_PROMPTS Prompts = shell::MakeWin32DocumentPrompts(::GetModuleHandleW(nullptr));
+	const RECT Work = work_area_of(Owner.hwnd());
+
+	RECT Dialog{};
+	const auto capture = [&Dialog]()
+	{
+		Dialog = RECT{};
+		on_dialog([&Dialog](HWND _hDialog)
+		{
+			::GetWindowRect(_hDialog, &Dialog);
+			::SendMessageW(_hDialog, WM_CLOSE, 0, 0);
+		});
+	};
+	const std::vector<std::pair<const char*, std::function<void()>>> Kinds{
+		{ "confirm", [&]() { Prompts.ConfirmDefaultNo(Owner.hwnd(), L"t", L"x"); } },
+		{ "input", [&]() { Prompts.InputText(Owner.hwnd(), L"t", L"l", L""); } },
+		{ "message", [&]() { Prompts.Message(Owner.hwnd(), shell::E_DOCUMENT_MESSAGE::Critical, L"t", L"x"); } },
+	};
+	const auto place = [&Owner](LONG _nLeft, LONG _nTop)
+	{
+		REQUIRE(::SetWindowPos(Owner.hwnd(), nullptr, _nLeft, _nTop, 0, 0,
+			SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE);
+	};
+	for (const auto& [pszKind, Open] : Kinds)
+	{
+		CAPTURE(pszKind);
+		place(Work.left + 200, Work.top + 150);
+		RECT Base{};
+		::GetWindowRect(Owner.hwnd(), &Base);
+		capture();
+		Open();
+		REQUIRE(Dialog.right > Dialog.left);
+		CHECK(std::abs((Dialog.left + Dialog.right) - (Base.left + Base.right)) <= 2);
+		CHECK(std::abs((Dialog.top + Dialog.bottom) - (Base.top + Base.bottom)) <= 2);
+
+		place(Work.right - 40, Work.bottom - 40);
+		capture();
+		Open();
+		REQUIRE(Dialog.right > Dialog.left);
+		CHECK(Dialog.right <= Work.right);
+		CHECK(Dialog.bottom <= Work.bottom);
+		CHECK(Dialog.left >= Work.left);
+		CHECK(Dialog.top >= Work.top);
+	}
 }

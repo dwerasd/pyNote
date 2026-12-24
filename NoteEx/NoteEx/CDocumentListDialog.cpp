@@ -90,10 +90,15 @@ bool C_DOCUMENT_LIST_DIALOG::Initialize(HINSTANCE _hInstance, HWND _hOwner,
 	m_Events = _Events;
 	m_hOwner = _hOwner;
 	m_bPlaced = false;
-	const UINT nOwnerDpi = _hOwner ? ::GetDpiForWindow(_hOwner) : 0;
-	m_nDpi = nOwnerDpi != 0 ? nOwnerDpi : USER_DEFAULT_SCREEN_DPI;
-	if (!::CreateWindowExW(DIALOG_EX_STYLE, DIALOG_CLASS, L"문서 목록", DIALOG_STYLE, 0, 0, 100, 100,
+	// 내비게이터는 자기 창의 DPI 를 쓰므로 소유 창의 모니터에 만들고 같은 값으로 크기를 잡는다.
+	MONITORINFO Monitor{ sizeof(Monitor) };
+	const bool bMonitor =
+		::GetMonitorInfoW(::MonitorFromWindow(_hOwner, MONITOR_DEFAULTTOPRIMARY), &Monitor) != FALSE;
+	m_nDpi = USER_DEFAULT_SCREEN_DPI;
+	if (!::CreateWindowExW(DIALOG_EX_STYLE, DIALOG_CLASS, L"문서 목록", DIALOG_STYLE,
+		bMonitor ? Monitor.rcWork.left : 0, bMonitor ? Monitor.rcWork.top : 0, 100, 100,
 		_hOwner, nullptr, _hInstance, this)) { return(false); }
+	if (const UINT nDpi = ::GetDpiForWindow(m_hWnd)) { m_nDpi = nDpi; }
 
 	shell::S_DOCUMENT_NAVIGATOR_EVENTS Events;
 	// 원본 다섯 신호 중 documents_changed 는 대화상자가 내보내지 않는다.
@@ -184,7 +189,14 @@ bool C_DOCUMENT_LIST_DIALOG::is_push_button_(HWND _hWnd) const
 void C_DOCUMENT_LIST_DIALOG::on_key_(HWND _hFrom, UINT _nKey)
 {
 	if (_nKey == VK_ESCAPE) { this->Hide(); return; }
-	if (_nKey == VK_TAB) { this->move_focus_(_hFrom, ::GetKeyState(VK_SHIFT) < 0); return; }
+	const bool bControl = ::GetKeyState(VK_CONTROL) < 0;
+	const bool bShift = ::GetKeyState(VK_SHIFT) < 0;
+	// QWidget 은 Ctrl 이 눌린 Tab 으로 초점을 옮기지 않는다.
+	if (_nKey == VK_TAB)
+	{
+		if (!bControl) { this->move_focus_(_hFrom, bShift); }
+		return;
+	}
 	if (this->is_push_button_(_hFrom))
 	{
 		if (_hFrom == m_hOpenNew) { this->RequestOpenInNewWindow(); }
@@ -193,8 +205,9 @@ void C_DOCUMENT_LIST_DIALOG::on_key_(HWND _hFrom, UINT _nKey)
 	}
 	if (_hFrom == m_Navigator.ListHwnd()) { m_Navigator.ActivateCurrent(); }
 	// 원본은 목록·검색·보기에서 누른 Enter 가 대화상자까지 올라가 기본 단추를 누른다.
-	// 열기 처리가 창을 숨겼으면 단추가 보이지 않으므로 누르지 않는다.
-	if (this->IsVisible()) { m_Navigator.InvokeButton(m_hDefault); }
+	// 열기 처리가 창을 숨겼으면 단추가 보이지 않으므로 누르지 않는다. QDialog 는 조합 키가 눌린
+	// Enter 로는 기본 단추를 누르지 않는다.
+	if (!bControl && !bShift && this->IsVisible()) { m_Navigator.InvokeButton(m_hDefault); }
 }
 
 void C_DOCUMENT_LIST_DIALOG::on_focus_(HWND _hFocused)
