@@ -806,12 +806,17 @@ try {
     $shell = Start-NoteEx $database
     $ownedProcesses.Add($shell)
     $windows = Get-WindowSet $shell 2
-    $shellWindow = $windows[0].Handle
-    $shellTitle = $windows[0].Title
-
     # W3 창 제목 계약: "{문서 제목} — pyNote" 축자다(CAP-FI-015). 문서 제목 부분이
     # 비면 접미사만 남으므로 길이로 그 자리를 함께 굳힌다.
     $titleSuffix = ' — pyNote'
+    # 창이 열거된 직후에는 리소스의 임시 제목일 수 있다 - 두 제목이 채워질 때까지 기다린 뒤 읽는다.
+    [void](Wait-Condition {
+        @([NoteExWindowProbe]::MainWindows($shell.Id) | Where-Object {
+            $_.Title.EndsWith($titleSuffix, [StringComparison]::Ordinal) }).Count -eq 2 })
+    $windows = @([NoteExWindowProbe]::MainWindows($shell.Id))
+    $shellWindow = $windows[0].Handle
+    $shellTitle = $windows[0].Title
+
     $predicates.WindowTitleShowsDocumentTitle =
         @($windows).Count -eq 2 -and
         (@($windows | Where-Object {
