@@ -296,12 +296,23 @@ namespace pynote::harness
 		{
 			if (OnRunSettings) { OnRunSettings(_Dialog, _hInstance, _hOwner); }
 		};
-		Services.DocumentPrompts.ConfirmDefaultNo = [this](HWND, const std::wstring&, const std::wstring&)
+		Services.DocumentPrompts.ConfirmDefaultNo = [this](HWND, const std::wstring& _sTitle, const std::wstring&)
 		{
+			DocumentAsks.push_back(_sTitle);
+			if (OnDocumentAsk) { OnDocumentAsk(); }
 			return(bDocumentConfirm);
 		};
-		Services.DocumentPrompts.InputText = [this](HWND, const std::wstring&, const std::wstring&,
-			const std::wstring&) { return(DocumentInput); };
+		Services.DocumentPrompts.InputText = [this](HWND, const std::wstring& _sTitle, const std::wstring&,
+			const std::wstring&)
+		{
+			DocumentAsks.push_back(_sTitle);
+			if (OnDocumentAsk) { OnDocumentAsk(); }
+			return(DocumentInput);
+		};
+		Services.RunCardTrashDialog = [this](C_CARD_TRASH_DIALOG& _Dialog, HINSTANCE _hInstance, HWND _hOwner)
+		{
+			if (OnRunCardTrash) { OnRunCardTrash(_Dialog, _hInstance, _hOwner); }
+		};
 		Services.DocumentPrompts.Message = [this](HWND _hParent, shell::E_DOCUMENT_MESSAGE,
 			const std::wstring& _sTitle, const std::wstring& _sText)
 		{

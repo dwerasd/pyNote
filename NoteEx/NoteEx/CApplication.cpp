@@ -1,6 +1,7 @@
 ﻿#include "framework.h"
 #include "CApplication.h"
 
+#include "CCardTrashDialog.h"
 #include "CChangeBus.h"
 #include "CDocumentListDialog.h"
 #include "CDocumentListShell.h"
@@ -230,6 +231,10 @@ S_APPLICATION_SERVICES ProductionServices()
 	Services.RunSettingsDialog = [](C_SETTINGS_DIALOG& _Dialog, HINSTANCE _hInstance, HWND _hOwner)
 	{
 		static_cast<void>(_Dialog.RunModal(_hInstance, _hOwner));
+	};
+	Services.RunCardTrashDialog = [](C_CARD_TRASH_DIALOG& _Dialog, HINSTANCE _hInstance, HWND _hOwner)
+	{
+		_Dialog.RunModal(_hInstance, _hOwner);
 	};
 	Services.PickFolder = &pynote::shell::PickBackupFolder;
 	Services.DraftAgeClockUs = &steady_now_us;
@@ -1899,15 +1904,8 @@ void CApplication::ShowSearchDialog(HWND _hOwner)
 		const auto it = m_pState->DocumentWindows.find(_sDocumentId);
 		C_MAIN* pOwnerWindow = it == m_pState->DocumentWindows.end()
 			? nullptr : m_pState->find_window(it->second);
-		if (!pOwnerWindow || pOwnerWindow->DocumentPage().OpenCard(*_sCardId)) { return; }
-		// 원본 page.open_card 는 삭제 카드만 알린다 - 없는 카드는 조용하다.
-		pynote::core::domain::S_CARD Card;
-		if (m_pState->Repositories->GetCard(*_sCardId, &Card) == pynote::core::storage::E_REPO_RESULT::Ok &&
-			Card.sDocumentId == _sDocumentId && Card.nDeletedAtUs && m_pState->Services.ShowMessage)
-		{
-			m_pState->Services.ShowMessage(pOwnerWindow->m_hWnd, L"카드 열기 실패",
-				L"'활성 카드가 아닙니다: " + wide(*_sCardId) + L"'", MB_ICONERROR);
-		}
+		// 삭제 카드의 "카드 열기 실패" 알림은 페이지가 낸다(없는 카드는 조용하다).
+		if (pOwnerWindow) { pOwnerWindow->DocumentPage().OpenCard(*_sCardId); }
 	};
 	m_pState->SearchDialog.SetPorts(std::move(Ports));
 	m_pState->SearchDialog.Show(_hOwner);

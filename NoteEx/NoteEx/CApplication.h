@@ -120,6 +120,9 @@ struct S_APPLICATION_SERVICES
 	std::function<std::optional<std::wstring>(HWND _hParent)> PickOpenPath;
 	// 결속 화면의 상자들. ReportError 는 창이 ShowMessage 로 채운다.
 	C_DOCUMENT_PAGE::S_FILE_PROMPTS FilePrompts;
+	// 카드 휴지통 대화상자를 모달로 돌린다. 비면 휴지통 단추는 아무 일도 하지 않는다. 완전 삭제
+	// 확인 상자는 DocumentPrompts 를 함께 쓴다.
+	C_DOCUMENT_PAGE::CardTrashRunner RunCardTrashDialog;
 };
 
 S_APPLICATION_SERVICES ProductionServices();

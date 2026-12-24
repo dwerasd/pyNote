@@ -279,6 +279,7 @@
     <ClInclude Include="CEditorDropTarget.h" />
 	<ClInclude Include="CFindBar.h" />
     <ClInclude Include="CMessageBoxLabels.h" />
+    <ClInclude Include="CCardTrashDialog.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="CApplication.cpp" />
@@ -307,6 +308,7 @@
 	<ClCompile Include="CFindBar.cpp" />
 	<ClCompile Include="CTextEditorCommands.cpp" />
 	<ClCompile Include="CMainFileMenu.cpp" />
+	<ClCompile Include="CCardTrashDialog.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="NoteEx.rc" />

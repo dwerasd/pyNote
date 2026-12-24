@@ -41,6 +41,7 @@ namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 class C_CARD_LIST;
 class C_TEXT_EDITOR;
 class C_HISTORY_VIEW;
+class C_CARD_TRASH_DIALOG;
 struct S_CARD_LIST_DISPLAY;
 namespace d2d { class C_D2D_DEVICE; class C_D2D_BRUSH_CACHE; class C_D2D_TEXT; }
 
@@ -99,6 +100,16 @@ public:
 	};
 	// 창 제목·상태 바가 읽는 결속 상태가 바뀐 자리다.
 	using FileStateNotifier = std::function<void()>;
+	// 카드 휴지통 대화상자 실행기와 완전 삭제의 두 확인 상자다. 진짜 상자는 셸이 건다. 실행기가
+	// 비면 휴지통 단추는 아무 일도 하지 않고, 확인 상자가 비면 거절로 본다.
+	using CardTrashRunner = std::function<void(C_CARD_TRASH_DIALOG&, HINSTANCE, HWND _hOwner)>;
+	struct S_CARD_TRASH_PROMPTS
+	{
+		CardTrashRunner Run;
+		std::function<bool(HWND, const std::wstring& _sTitle, const std::wstring& _sText)> ConfirmDefaultNo;
+		std::function<std::optional<std::wstring>(HWND, const std::wstring& _sTitle,
+			const std::wstring& _sLabel, const std::wstring& _sInitial)> InputText;
+	};
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -202,6 +213,9 @@ public:
 	bool Save(bool _bInteractive = false);
 	void SetFilePrompts(S_FILE_PROMPTS _Prompts);
 	void SetFileStateNotifier(FileStateNotifier _Notifier);
+	void SetCardTrashPrompts(S_CARD_TRASH_PROMPTS _Prompts);
+	// 원본 open_card_trash - 이 문서의 삭제 카드를 대화상자에 올리고 복구·완전 삭제를 처리한다.
+	void OpenCardTrash();
 	// 원본 open_file - 아직 결속되지 않은 파일을 이 문서의 카드 한 장(또는 결속 대기)으로 연다.
 	bool OpenFile(const std::wstring& _sPath);
 	// 원본 save_card_as·unbind_file.

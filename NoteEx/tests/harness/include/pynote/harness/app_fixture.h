@@ -151,6 +151,12 @@ namespace pynote::harness
 		// 문서 목록 대화상자의 대답. 기본은 거절·취소다.
 		bool bDocumentConfirm{ false };
 		std::optional<std::wstring> DocumentInput;
+		// 확인·입력 상자가 뜬 제목(차례대로).
+		std::vector<std::wstring> DocumentAsks;
+		// 확인 상자 답을 정하기 직전과 입력 상자 답을 정하기 직전에 불린다.
+		std::function<void()> OnDocumentAsk;
+		// 카드 휴지통 대화상자 실행기가 받은 창이다. 비어 있으면 띄우지 않고 지나간다.
+		std::function<void(C_CARD_TRASH_DIALOG&, HINSTANCE, HWND)> OnRunCardTrash;
 		// 파일 결속 상자의 대역이다. 답을 정해 두고 호출을 센다(기본값은 취소·유지).
 		std::optional<std::wstring> OpenPick;
 		std::optional<std::wstring> SavePick;

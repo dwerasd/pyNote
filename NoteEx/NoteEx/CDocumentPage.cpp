@@ -12,9 +12,11 @@
 
 #include "Resource.h"
 #include "CHistoryView.h"
+#include "CCardTrashDialog.h"
 #include "CThreadModalGuard.h"
 #include "CMessageBoxLabels.h"
 #include "pynote/core/application/card_service.h"
+#include "pynote/core/application/purge_service.h"
 #include "pynote/core/application/draft_coordinator.h"
 #include "pynote/core/application/file_binding_service.h"
 #include "pynote/core/application/first_input_capture.h"
@@ -125,6 +127,22 @@ namespace
 		return(std::filesystem::path(wide(_sPath)).filename().native());
 	}
 
+	// 원본 휴지통 항목 "기록 #{capture_seq} · {body[:120]}" 이다. 120 은 코드 포인트 수다.
+	// CEILING: 원본은 줄바꿈을 그대로 여러 줄로 보인다. 표준 목록 상자는 한 줄이라 공백으로 바꾼다 -
+	// 필요하면 오너 드로우 목록으로 올린다.
+	std::wstring trash_item_text(const domain::S_CARD& _Card)
+	{
+		std::size_t nEnd = 0;
+		for (std::size_t nPoints = 0; nEnd < _Card.sBody.size(); ++nEnd)
+		{
+			if ((static_cast<unsigned char>(_Card.sBody[nEnd]) & 0xC0) != 0x80 && ++nPoints > 120) { break; }
+		}
+		std::wstring sBody = wide(_Card.sBody.substr(0, nEnd));
+		std::replace_if(sBody.begin(), sBody.end(),
+			[](wchar_t _c) { return(_c == L'\r' || _c == L'\n' || _c == L'\t'); }, L' ');
+		return(L"기록 #" + std::to_wstring(_Card.nCaptureSeq) + L" · " + sBody);
+	}
+
 	// 부록 A-1 순서 그대로다(index = enum order) - S5 정렬 콤보의 유일한 사실 출처.
 	int sort_combo_index(domain::E_CARD_LIST_SORT_MODE _eMode) noexcept
 	{
@@ -216,6 +234,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 	C_DOCUMENT_PAGE::DragDeletePrompt DragDelete;
 	C_DOCUMENT_PAGE::ChangeNotifier Notifier;
 	C_DOCUMENT_PAGE::DropErrorReporter DropReporter;
+	C_DOCUMENT_PAGE::S_CARD_TRASH_PROMPTS TrashPrompts;
+	// 드롭 연결 중에는 열기 실패 상자를 띄우지 않는다.
+	bool bQuietOpen{ false };
+	// 상자가 도는 동안 페이지가 사라졌는지 보는 표식이다.
+	std::shared_ptr<char> Alive{ std::make_shared<char>() };
 	C_DOCUMENT_PAGE::RevealObserver Revealed;
 	std::uint64_t nDropSequence{};
 	// 기동 복구 상태(앱 소유). 원본 card_editor._recovery_dispositions 는 이 문서의 몫이며
@@ -308,6 +331,68 @@ struct C_DOCUMENT_PAGE::S_STATE
 		if (!_bForce && sText == sShownStatus) { return; }
 		sShownStatus = sText;
 		::SetWindowTextW(hStatusLabel, sText.c_str());
+	}
+
+	// 원본 self._error_reporter 자리다.
+	void report_failure_(const wchar_t* _pszTitle, const std::wstring& _sMessage) const
+	{
+		if (DropReporter) { DropReporter(hEditor, _pszTitle, _sMessage); }
+	}
+
+	void report_open_failure_(const std::wstring& _sMessage) const
+	{
+		if (!bQuietOpen) { this->report_failure_(L"카드 열기 실패", _sMessage); }
+	}
+
+	// 카드 서비스 실패의 원본 str(error) 다. KeyError 는 문안을 작은따옴표로 감싼다.
+	std::wstring card_error_(app::E_CARD_SERVICE_RESULT _eResult, const std::string& _sCardId,
+		const std::optional<std::string>& _sBeforeCardId = std::nullopt) const
+	{
+		if (_eResult == app::E_CARD_SERVICE_RESULT::NotFound)
+		{
+			domain::S_CARD Card;
+			if (pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok || Card.nDeletedAtUs)
+			{
+				return(L"'활성 카드가 아닙니다: " + wide(_sCardId) + L"'");
+			}
+			if (_sBeforeCardId)
+			{
+				return(L"'삽입 기준 카드가 현재 문서에 없습니다: " + wide(*_sBeforeCardId) + L"'");
+			}
+		}
+		return(error_text(pDatabase->LastError()));
+	}
+
+	// 열 수 있는 카드를 읽는다. 없거나 삭제된 카드는 원본 open_card 의 첫 검사처럼 거절한다.
+	bool live_card_(const std::string& _sCardId, domain::S_CARD* _pCard, bool _bReport) const
+	{
+		const auto eResult = pRepositories->GetCard(_sCardId, _pCard);
+		if (eResult == storage::E_REPO_RESULT::Ok && !_pCard->nDeletedAtUs) { return(true); }
+		if (_bReport)
+		{
+			this->report_open_failure_(
+				eResult == storage::E_REPO_RESULT::Ok || eResult == storage::E_REPO_RESULT::NotFound ?
+				L"'활성 카드가 아닙니다: " + wide(_sCardId) + L"'" : error_text(pDatabase->LastError()));
+		}
+		return(false);
+	}
+
+	// 초안을 여는 데 실패한 원본 예외의 문안이다.
+	std::wstring open_draft_error_(const domain::S_CARD& _Card, app::E_DRAFT_OUTCOME _eOutcome) const
+	{
+		if (_eOutcome == app::E_DRAFT_OUTCOME::Corrupt)
+		{
+			std::vector<domain::S_DRAFT> Drafts;
+			pRepositories->ListDrafts(_Card.sDocumentId, &Drafts);
+			for (const domain::S_DRAFT& Draft : Drafts)
+			{
+				if (Draft.sCardId == _Card.sId)
+				{
+					return(L"recovery draft의 본문 해시가 일치하지 않습니다: " + wide(Draft.sId));
+				}
+			}
+		}
+		return(error_text(pDatabase->LastError()));
 	}
 
 	// 원본 can_leave_editor 의 조합 거부 문안이다.
@@ -559,7 +644,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 		if (pRecovery && pRecovery->Prompt)
 		{
 			const auto Candidate = this->candidate_for_card_(_Card.sId);
-			if (!Candidate) { return(Opened); }
+			if (!Candidate)
+			{
+				this->report_open_failure_(L"카드 draft의 복구 후보를 찾지 못했습니다.");
+				return(Opened);
+			}
 			eChoice = pRecovery->Prompt(hEditor, *Candidate,
 				C_DOCUMENT_PAGE::E_RECOVERY_CONTEXT::OpenCard);
 		}
@@ -612,6 +701,10 @@ struct C_DOCUMENT_PAGE::S_STATE
 	bool open_card(const std::string _sCardId, bool _bReplaceEditor, bool _bReveal = true)
 	{
 		bRecoveryDeclined = false;
+		// 원본 open_card: 없는 카드·삭제 카드는 지금 카드를 떠나기 전에 알린다. 첫 입력의 연결
+		// (_bReplaceEditor=false)은 원본이 open_card 를 거치지 않는다.
+		domain::S_CARD Card;
+		if (_bReplaceEditor && !this->live_card_(_sCardId, &Card, true)) { return(false); }
 		// 원본 can_leave_editor: 조합 중에는 다른 카드로 갈아타지 않는다 - 연결 전 빈 편집면의
 		// 조합도 같다. 같은 카드 다시 열기는 떠나는 것이 아니고, 본문을 바꾸지 않는 연결
 		// (_bReplaceEditor=false)은 첫 입력이 만든 카드를 잇는 자리라 지난다.
@@ -639,13 +732,19 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 원본 open_card: 카드 없는 편집면은 보호한 뒤 넘어간다. 첫 입력의 연결(_bReplaceEditor=false)은
 		// 원본이 open_card 를 거치지 않는다.
 		else if (_bReplaceEditor && !this->protect_empty_surface_()) { return(false); }
-		domain::S_CARD Card;
-		if (pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok || Card.nDeletedAtUs)
+		// 이탈 상자가 도는 동안 바뀔 수 있어 다시 읽는다.
+		if (!this->live_card_(_sCardId, &Card, _bReplaceEditor)) { return(false); }
+		const auto Opened = this->open_draft_(Card);
+		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Opened.Session)
 		{
+			// NoOp 는 복구 질문의 "나중에" 다 - 원본도 조용하다.
+			if (_bReplaceEditor && Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok &&
+				Opened.eOutcome != app::E_DRAFT_OUTCOME::NoOp)
+			{
+				this->report_open_failure_(this->open_draft_error_(Card, Opened.eOutcome));
+			}
 			return(false);
 		}
-		const auto Opened = this->open_draft_(Card);
-		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Opened.Session) { return(false); }
 		// 첫 입력의 연결은 카드 초안이 글을 받은 뒤에 NEW 초안을 버린다(synchronize_editor).
 		if (_bReplaceEditor) { this->release_new_backing_(false); }
 		sDraftId = Opened.Session->sDraftId;
@@ -1098,8 +1197,11 @@ struct C_DOCUMENT_PAGE::S_STATE
 			pOwner->RevealCard(Execution.CreatedCardIds.front());
 			// 원본 except BaseException 자리 - 연결 중 예외도 드롭 대상 COM 호출 밖으로 내보내지 않는다.
 			bool bOpened = false;
+			// 열기 실패는 드롭 보고 한 장에 실린다(원본 _deferred_open_errors) - 따로 띄우지 않는다.
+			bQuietOpen = true;
 			try { bOpened = this->open_card(Execution.CreatedCardIds.front(), true); }
 			catch (const std::exception&) { bOpened = false; }
+			bQuietOpen = false;
 			if (bOpened) { Editor.SetCursorPosition(0); }
 			else { ConnectionErrors.push_back(utf8(L"생성한 카드를 편집면에 연결하지 못했습니다.")); }
 		}
@@ -1172,8 +1274,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 			}
 			if (nId == IDC_DOCUMENT_TRASH_BUTTON && nCode == BN_CLICKED)
 			{
-				// 지어졌지만 배선되지 않았다 - CEILING: W7 휴지통 대화상자·복원 UI, 지금은
-				// 눌러도 아무 일도 없다(spec §3.1.11).
+				pState->pOwner->OpenCardTrash();
 				return(0);
 			}
 		}
@@ -2003,9 +2104,7 @@ bool C_DOCUMENT_PAGE::OpenCard(const std::string& _sCardId)
 	// 원본 open_card: show_cards -> reveal_card -> _open_card. 여는 것이 거부돼도 앞의 둘은 남는다.
 	State.show_cards_();
 	this->RevealCard(_sCardId);
-	// 삭제 카드는 원본 card_editor.open_card 가 지금 카드를 닫기 전에 거절한다.
-	// CEILING: 원본의 "카드 열기 실패" 알림은 W7 오류 알림 몫이다 - 여기서는 false 만 돌린다.
-	if (Card.nDeletedAtUs) { return(false); }
+	// 삭제 카드는 State.open_card 가 지금 카드를 닫기 전에 알리고 거절한다.
 	return(State.open_card(_sCardId, true));
 }
 
@@ -2021,11 +2120,15 @@ bool C_DOCUMENT_PAGE::DeleteCards(const std::vector<std::string>& _CardIds)
 	for (const std::string& sCardId : _CardIds)
 	{
 		domain::S_CARD Deleted;
-		if (State.pCardService->SoftDelete(sCardId, std::nullopt, false, std::nullopt, &Deleted) !=
-			app::E_CARD_SERVICE_RESULT::Ok)
+		const auto eDeleted = State.pCardService->SoftDelete(sCardId, std::nullopt, false, std::nullopt, &Deleted);
+		if (eDeleted != app::E_CARD_SERVICE_RESULT::Ok)
 		{
 			// 카드별 독립 트랜잭션이라 실패 전까지 지워진 분은 남는다.
-			// CEILING: 오류 대화상자는 W7 주변 UI(error reporter seam) 몫이다 - 여기서는 false 만 돌린다.
+			const std::weak_ptr<char> Alive = State.Alive;
+			const std::string sDocumentId = State.sDocumentId;
+			State.report_failure_(L"카드 삭제 실패", State.card_error_(eDeleted, sCardId));
+			// 상자가 도는 동안 페이지가 정리·교체됐으면 건드리지 않는다.
+			if (Alive.expired() || State.bCleaned || State.sDocumentId != sDocumentId) { return(false); }
 			State.release_if_removed_();
 			State.refresh_cards();
 			State.notify_change();
@@ -2052,11 +2155,11 @@ bool C_DOCUMENT_PAGE::MoveCard(const std::string& _sCardId,
 	domain::S_CARD Moved;
 	// 낙관적 동시성은 서비스 안에서 트랜잭션과 함께 돈다 - 드래그 시점 리비전을 넘기지
 	// 않는다(삭제 경로와 다른 자리다). before == card 도 서비스가 무동작으로 접는다.
-	if (State.pCardService->MoveCard(_sCardId, _sBeforeCardId, &Moved) !=
-		app::E_CARD_SERVICE_RESULT::Ok)
+	const auto eMoved = State.pCardService->MoveCard(_sCardId, _sBeforeCardId, &Moved);
+	if (eMoved != app::E_CARD_SERVICE_RESULT::Ok)
 	{
-		// CEILING: 오류 대화상자("카드 이동 실패")는 W7 주변 UI(error reporter seam) 몫이다 -
-		// 원본처럼 목록을 다시 읽지 않고 false 만 돌린다.
+		// 원본처럼 알리고 목록은 다시 읽지 않는다.
+		State.report_failure_(L"카드 이동 실패", State.card_error_(eMoved, _sCardId, _sBeforeCardId));
 		return(false);
 	}
 	State.refresh_cards();
@@ -2253,6 +2356,108 @@ bool C_DOCUMENT_PAGE::Save(bool _bInteractive)
 	if (Result.Card) { m_pState->sync_binding_after_save_(*Result.Card, _bInteractive); }
 	m_pState->notify_change();
 	return(true);
+}
+
+void C_DOCUMENT_PAGE::SetCardTrashPrompts(S_CARD_TRASH_PROMPTS _Prompts)
+{
+	m_pState->TrashPrompts = std::move(_Prompts);
+}
+
+// 원본 open_card_trash·_restore_trash_item·_purge_trash_item(document_page.py).
+void C_DOCUMENT_PAGE::OpenCardTrash()
+{
+	auto& State = *m_pState;
+	if (State.bCleaned || !State.TrashPrompts.Run) { return; }
+	std::vector<domain::S_CARD> Cards;
+	if (State.pRepositories->ListCards(State.sDocumentId, &Cards) != storage::E_REPO_RESULT::Ok) { return; }
+	std::vector<S_CARD_TRASH_ITEM> Items;
+	for (const domain::S_CARD& Card : Cards)
+	{
+		if (Card.nDeletedAtUs) { Items.push_back({ Card.sId, trash_item_text(Card) }); }
+	}
+
+	// 상자가 도는 동안 대화상자가 닫히거나 페이지가 정리·다른 문서로 바뀔 수 있다.
+	const std::weak_ptr<char> Alive = State.Alive;
+	const std::string sDocumentId = State.sDocumentId;
+	const auto current = [&State, Alive, sDocumentId](C_CARD_TRASH_DIALOG& _Dialog)
+	{
+		if (!_Dialog.Hwnd()) { return(false); }
+		if (Alive.expired() || State.bCleaned || State.sDocumentId != sDocumentId)
+		{
+			_Dialog.Close();
+			return(false);
+		}
+		return(true);
+	};
+	// 원본 _can_run_destructive_command 다(DeleteCards 와 같은 순서).
+	const auto gate = [&State]()
+	{
+		return(State.pOwner->Protect() && State.pOwner->CanLeave() != app::E_LEAVE_RESULT::Denied);
+	};
+	const auto report = [&State](HWND _hDialog, const wchar_t* _pszTitle, const std::wstring& _sText)
+	{
+		if (State.FilePrompts.ReportError) { State.FilePrompts.ReportError(_hDialog, _pszTitle, _sText); }
+	};
+	const auto succeeded = [&State](C_CARD_TRASH_DIALOG& _Dialog)
+	{
+		_Dialog.Close();
+		State.refresh_cards();
+		State.notify_change();
+	};
+
+	const auto restore = [&State, current, gate, report, succeeded](
+		C_CARD_TRASH_DIALOG& _Dialog, const std::string& _sCardId)
+	{
+		if (!current(_Dialog) || !gate() || !current(_Dialog)) { return; }
+		domain::S_CARD Restored;
+		const auto eResult = State.pCardService->RestoreCard(_sCardId, &Restored);
+		if (eResult != app::E_CARD_SERVICE_RESULT::Ok)
+		{
+			std::wstring sError = error_text(State.pDatabase->LastError());
+			if (eResult == app::E_CARD_SERVICE_RESULT::NotFound) { sError = L"'" + sError + L"'"; }
+			report(_Dialog.Hwnd(), L"카드 복구 실패", sError);
+			return;
+		}
+		succeeded(_Dialog);
+	};
+	const auto purge = [&State, current, gate, report, succeeded](
+		C_CARD_TRASH_DIALOG& _Dialog, const std::string& _sCardId)
+	{
+		if (!current(_Dialog)) { return; }
+		// 확인(기본 '아니요') -> PURGE 입력 -> 이탈 게이트 -> 삭제 순서다.
+		if (!State.TrashPrompts.ConfirmDefaultNo || !State.TrashPrompts.ConfirmDefaultNo(_Dialog.Hwnd(),
+			L"비가역 완전 삭제", L"이 카드의 리비전과 계보 일부가 물리 삭제됩니다. 계속할까요?") ||
+			!current(_Dialog) || !State.TrashPrompts.InputText)
+		{
+			return;
+		}
+		const std::optional<std::wstring> sTyped = State.TrashPrompts.InputText(_Dialog.Hwnd(),
+			L"완전 삭제 재확인", L"되돌릴 수 없습니다. PURGE를 입력하세요.", std::wstring{});
+		if (!sTyped || *sTyped != L"PURGE") { return; }
+		if (!current(_Dialog) || !gate() || !current(_Dialog)) { return; }
+		const auto Policy = pynote::shell::LoadDataPolicy(*State.pDatabase);
+		if (!Policy)
+		{
+			report(_Dialog.Hwnd(), L"카드 완전 삭제 실패", error_text(State.pDatabase->LastError()));
+			return;
+		}
+		app::C_PURGE_SERVICE Service(*State.pDatabase, *State.pRepositories, &now_us);
+		app::S_PURGE_RESULT Result;
+		const auto eResult = Service.PurgeCard(_sCardId, Policy->nTrashRetentionDays, &Result);
+		if (eResult != app::E_PURGE_RESULT::Ok)
+		{
+			std::wstring sError = error_text(State.pDatabase->LastError());
+			if (eResult == app::E_PURGE_RESULT::NotFound) { sError = L"'" + sError + L"'"; }
+			report(_Dialog.Hwnd(), L"카드 완전 삭제 실패", sError);
+			return;
+		}
+		succeeded(_Dialog);
+	};
+
+	C_CARD_TRASH_DIALOG Dialog(std::move(Items), restore, purge);
+	// 실행기 사본으로 부른다 - 도는 동안 페이지가 사라질 수 있다.
+	const CardTrashRunner Run = State.TrashPrompts.Run;
+	Run(Dialog, State.hInstance, ::GetAncestor(State.hListHost, GA_ROOT));
 }
 
 void C_DOCUMENT_PAGE::SetFilePrompts(S_FILE_PROMPTS _Prompts)

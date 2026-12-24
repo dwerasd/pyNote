@@ -121,6 +121,9 @@
 	<ClInclude Include="..\NoteEx\CFindBar.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CCardTrashDialog.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="unit\utf16_offset_test.cpp">
@@ -517,6 +520,12 @@
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\w6_app_empty_surface_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CCardTrashDialog.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\w7_app_card_trash_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
   </ItemGroup>

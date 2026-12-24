@@ -463,6 +463,12 @@ bool C_MAIN::open_page_()
 			const auto& Show = m_pApplication->Services().ShowMessage;
 			if (Show) { Show(this->m_hWnd, _sTitle, _sText, MB_ICONERROR); }
 		});
+	// 카드 휴지통 대화상자와 완전 삭제 확인 상자.
+	{
+		const auto& Services = m_pApplication->Services();
+		m_DocumentPage.SetCardTrashPrompts({ Services.RunCardTrashDialog,
+			Services.DocumentPrompts.ConfirmDefaultNo, Services.DocumentPrompts.InputText });
+	}
 	// 이력 화면의 복구 확인 상자와 실패 알림.
 	m_DocumentPage.SetHistoryBoxes(
 		m_pApplication->Services().AskHistoryRestore, m_pApplication->Services().ShowHistoryFailure);

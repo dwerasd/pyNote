@@ -93,6 +93,9 @@
 	<ClInclude Include="CMessageBoxLabels.h">
 	  <Filter>헤더 파일</Filter>
 	</ClInclude>
+	<ClInclude Include="CCardTrashDialog.h">
+	  <Filter>헤더 파일</Filter>
+	</ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="CApplication.cpp">
@@ -165,6 +168,9 @@
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
 	<ClCompile Include="CMainFileMenu.cpp">
+	  <Filter>소스 파일</Filter>
+	</ClCompile>
+	<ClCompile Include="CCardTrashDialog.cpp">
 	  <Filter>소스 파일</Filter>
 	</ClCompile>
   </ItemGroup>
