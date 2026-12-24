@@ -248,8 +248,79 @@ TEST_CASE("PLAN-W5-0049 search result activation hides dialog (dialog half)",
 	CHECK(Fixture.Activations.size() == 1);
 }
 
+namespace
+{
+	// 이 스레드의 키 상태표만 바꾼다(실제 입력은 만들지 않는다). 소멸하면 앞 상태로 되돌린다.
+	class C_HELD_KEYS
+	{
+	public:
+		explicit C_HELD_KEYS(const std::vector<int>& _Keys)
+		{
+			REQUIRE(::GetKeyboardState(m_Saved));
+			BYTE State[256];
+			::memcpy(State, m_Saved, sizeof(State));
+			for (const int nKey : _Keys) { State[nKey] |= 0x80; }
+			REQUIRE(::SetKeyboardState(State));
+		}
+		~C_HELD_KEYS() { ::SetKeyboardState(m_Saved); }
+
+	private:
+		BYTE m_Saved[256]{};
+	};
+}
+
+TEST_CASE("PAR2-SEARCH escape with a modifier key leaves the window open", "[par2-search]")
+{
+	C_SEARCH_FIXTURE Fixture;
+	Fixture.Show();
+	const HWND hQuery = Fixture.Dialog.QueryHwnd();
+	const HWND hResults = Fixture.Dialog.ResultsHwnd();
+	for (const auto& Keys : { std::vector<int>{ VK_SHIFT }, std::vector<int>{ VK_CONTROL },
+		std::vector<int>{ VK_MENU }, std::vector<int>{ VK_CONTROL, VK_SHIFT } })
+	{
+		const C_HELD_KEYS Held(Keys);
+		Fixture.Key(hQuery, VK_ESCAPE);
+		CHECK(Fixture.Dialog.IsVisible());
+		Fixture.Key(hResults, VK_ESCAPE);
+		CHECK(Fixture.Dialog.IsVisible());
+	}
+	Fixture.Key(hQuery, VK_ESCAPE);
+	CHECK_FALSE(Fixture.Dialog.IsVisible());
+}
+
+TEST_CASE("PAR2-SEARCH result columns are measured again after a DPI change", "[par2-search]")
+{
+	C_SEARCH_FIXTURE Fixture;
+	Fixture.Document("document", u8s(u8"배율이 바뀌면 다시 재야 하는 제법 긴 문서 제목"));
+	Fixture.Show();
+	const HWND hDialog = Fixture.Dialog.Hwnd();
+	const UINT nDpi = ::GetDpiForWindow(hDialog) * 2;
+	const auto change_dpi = [hDialog, nDpi]() {
+		RECT Window{};
+		::GetWindowRect(hDialog, &Window);
+		::SendMessageW(hDialog, WM_DPICHANGED, MAKEWPARAM(nDpi, nDpi), reinterpret_cast<LPARAM>(&Window));
+	};
+
+	SECTION("검색 전에는 처음 폭을 새 배율로 옮긴다")
+	{
+		change_dpi();
+		CHECK(Fixture.Column(0) == ::MulDiv(100, static_cast<int>(nDpi), 96));
+		CHECK(Fixture.Column(1) == ::MulDiv(100, static_cast<int>(nDpi), 96));
+	}
+	SECTION("검색 뒤에는 내용 폭을 새 글꼴로 잰다")
+	{
+		Fixture.Dialog.Search(L"배율이");
+		REQUIRE(Fixture.Rows() == 1);
+		const int nKind = Fixture.Column(0);
+		const int nTitle = Fixture.Column(1);
+		change_dpi();
+		CHECK(Fixture.Column(0) > nKind);
+		CHECK(Fixture.Column(1) > nTitle);
+	}
+}
+
 TEST_CASE("PAR2-SEARCH every keystroke searches and the label and rows follow the original",
-	"[par2-search]")
+	"[par2-search][WTL-CAP-FI-053][WTL-CAP-FI-054]")
 {
 	C_SEARCH_FIXTURE Fixture;
 	Fixture.Document("older", u8s(u8"바늘 문서"), 1000);
@@ -261,6 +332,10 @@ TEST_CASE("PAR2-SEARCH every keystroke searches and the label and rows follow th
 	Fixture.Card("older", "o1", u8s(u8"바늘 ") + sLong, 1024);
 	Fixture.Card("trashed", "t1", u8s(u8"바늘"), 1024);
 	Fixture.Trash("trashed");
+	Fixture.Card("newer", "n2", u8s(u8"할인 50% 행사"), 2048);
+	std::string sPictures = u8s(u8"그림 ");
+	for (int i = 0; i < 200; ++i) { sPictures += u8s(u8"😀"); }
+	Fixture.Card("newer", "n3", sPictures, 3072);
 	Fixture.Show();
 
 	CHECK(Fixture.Label() == L"검색어를 입력하세요.");
@@ -308,6 +383,19 @@ TEST_CASE("PAR2-SEARCH every keystroke searches and the label and rows follow th
 	REQUIRE(Fixture.Rows() == 1);
 	::GetClientRect(Fixture.Dialog.ResultsHwnd(), &Client);
 	CHECK(Fixture.Column(0) + Fixture.Column(1) + Fixture.Column(2) == Client.right);
+
+	// '%' 와 '_' 는 LIKE 와일드카드가 아니라 글자 그대로다.
+	::SetWindowTextW(Fixture.Dialog.QueryHwnd(), L"%");
+	REQUIRE(Fixture.Rows() == 1);
+	CHECK(Fixture.Cell(0, 2) == L"할인 50% 행사");
+	::SetWindowTextW(Fixture.Dialog.QueryHwnd(), L"_");
+	CHECK(Fixture.Rows() == 0);
+
+	// 160 자를 넘는 본문은 코드 포인트로 157 자를 남긴다 - 앞 3자와 그림 154개(UTF-16 두 단위), 말줄임표.
+	::SetWindowTextW(Fixture.Dialog.QueryHwnd(), L"그림");
+	REQUIRE(Fixture.Rows() == 1);
+	CHECK(Fixture.Cell(0, 2).size() == 3 + 154 * 2 + 1);
+	CHECK(Fixture.Cell(0, 2).back() == L'…');
 }
 
 TEST_CASE("PAR2-SEARCH keyboard moves between query and results like the original", "[par2-search]")
@@ -453,10 +541,20 @@ TEST_CASE("PAR2-SEARCH window opens at the original size over its owner until th
 	::SendMessageW(hDialog, WM_ENTERSIZEMOVE, 0, 0);
 	::SetWindowPos(hDialog, nullptr, First.left + 40, First.top + 30, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
 	::SendMessageW(hDialog, WM_EXITSIZEMOVE, 0, 0);
+	// 시험 이름은 옛 판단("옮기기 전까지")이다. 원본은 옮긴 뒤에도 다시 띄우면 가운데에 둔다(실측).
+	RECT Dragged{};
+	::GetWindowRect(hDialog, &Dragged);
+	CHECK(Dragged.left == First.left + 40);
+	// 떠 있는 창을 다시 띄우라고 해도 옮기지 않는다.
+	Fixture.Show();
+	RECT Still{};
+	::GetWindowRect(hDialog, &Still);
+	CHECK(Still.left == Dragged.left);
+	CHECK(Still.top == Dragged.top);
 	Fixture.Dialog.Hide();
 	Fixture.Show();
-	RECT Moved{};
-	::GetWindowRect(hDialog, &Moved);
-	CHECK(Moved.left == First.left + 40);
-	CHECK(Moved.top == First.top + 30);
+	RECT Again{};
+	::GetWindowRect(hDialog, &Again);
+	CHECK(Again.left == First.left);
+	CHECK(Again.top == First.top);
 }

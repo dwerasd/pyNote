@@ -188,6 +188,8 @@ TEST_CASE("PLAN-W7-0020 LIKE search matches titles and card bodies at 10000 card
 	CHECK(Elapsed < std::chrono::seconds(5));
 }
 
+// 대응 원본: 없음. src/pynote/infrastructure/settings.py 의 DataPolicySettingsStore.save 가 내는 검증
+// 문구를 본다. 파이썬 시험 트리에 대응 케이스가 없어 pytest node ID 는 존재하지 않는다.
 TEST_CASE("PAR2-SETTINGS data policy save writes the row and rejects the original invalid values",
 	"[par2-settings]")
 {
@@ -230,6 +232,8 @@ TEST_CASE("PAR2-SETTINGS data policy save writes the row and rejects the origina
 	CHECK(Temp.Database().LastError() == u8s(u8"data_policy_settings 단일 행이 없습니다."));
 }
 
+// 대응 원본: 없음. 원본의 QSettings.setValue 자리인 네이티브 INI 의 형식 표를 본다. pytest node ID 는
+// 존재하지 않는다.
 TEST_CASE("PAR2-SETTINGS device string and double setters persist registered keys only",
 	"[par2-settings]")
 {
@@ -272,6 +276,8 @@ TEST_CASE("PAR2-SETTINGS device string and double setters persist registered key
 	CHECK(sValue == L"system");
 }
 
+// 대응 원본: 없음. 원본 QSpinBox/QDoubleSpinBox 의 validate()·setValue() 를 실측한 표다. pytest node ID 는
+// 존재하지 않는다.
 TEST_CASE("PAR2-SETTINGS numeric input follows the Qt spin box validator", "[par2-settings]")
 {
 	using shell::E_NUMERIC_INPUT;
@@ -317,6 +323,8 @@ TEST_CASE("PAR2-SETTINGS numeric input follows the Qt spin box validator", "[par
 	CHECK(shell::FormatNumericValue(11.0, { 8.0, 72.0, 1.0, 0 }) == L"11");
 }
 
+// 대응 원본: 없음. 원본 QLineEdit 는 조합 중인 글자를 textChanged 에 싣지 않는다. pytest node ID 는
+// 존재하지 않는다.
 TEST_CASE("PAR2-SEARCH committed query text excludes the composing syllable", "[par2-search]")
 {
 	using shell::CommittedQueryText;

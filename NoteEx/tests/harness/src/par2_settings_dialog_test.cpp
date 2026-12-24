@@ -23,12 +23,16 @@
 #include "pynote/platform/win32_file_system.h"
 
 #include <commctrl.h>
+#include <imm.h>
+#include <shobjidl_core.h>
 #include <sqlite3/sqlite3.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -171,6 +175,7 @@ namespace
 		}
 
 		C_WIN32_DEVICE_SETTINGS& Settings() { return(m_Settings); }
+		const std::filesystem::path& DatabasePath() const { return(m_Path); }
 		storage::C_DATABASE& Database() { return(m_Database); }
 		storage::C_REPOSITORIES& Repositories() { return(m_Repositories); }
 		TestWindow& Parent() { return(m_Parent); }
@@ -325,9 +330,117 @@ namespace
 		std::ifstream Input(_Path, std::ios::binary);
 		return(std::string(std::istreambuf_iterator<char>(Input), std::istreambuf_iterator<char>()));
 	}
+
+	HWND combo_edit(const C_SETTINGS_DIALOG& _Dialog, E_CONTROL _eControl)
+	{
+		COMBOBOXINFO Info{ sizeof(Info) };
+		REQUIRE(::GetComboBoxInfo(_Dialog.Control(_eControl), &Info));
+		return(Info.hwndItem);
+	}
+
+	std::pair<DWORD, DWORD> selection(HWND _hEdit)
+	{
+		DWORD nStart = 0;
+		DWORD nEnd = 0;
+		::SendMessageW(_hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&nStart), reinterpret_cast<LPARAM>(&nEnd));
+		return(std::make_pair(nStart, nEnd));
+	}
+
+	void chars(HWND _hEdit, const wchar_t* _pszText)
+	{
+		for (const wchar_t* pch = _pszText; *pch; ++pch) { ::SendMessageW(_hEdit, WM_CHAR, *pch, 1); }
+	}
+
+	// 전체를 고르고 한 글자씩 친다.
+	void retype(HWND _hEdit, const wchar_t* _pszText)
+	{
+		::SendMessageW(_hEdit, EM_SETSEL, 0, -1);
+		chars(_hEdit, _pszText);
+	}
+
+	// 대화상자가 없어지는 순간의 다른 창 상태를 적는다.
+	struct S_AT_DESTROY { HWND hOther; HWND hOwner; bool bOther; bool bOwner; bool bSeen; };
+	LRESULT CALLBACK enabled_at_destroy(HWND _hWnd, UINT _uMessage, WPARAM _wParam, LPARAM _lParam,
+		UINT_PTR _nId, DWORD_PTR _nReference)
+	{
+		if (_uMessage == WM_DESTROY)
+		{
+			auto* pState = reinterpret_cast<S_AT_DESTROY*>(_nReference);
+			pState->bOther = ::IsWindowEnabled(pState->hOther) != FALSE;
+			pState->bOwner = ::IsWindowEnabled(pState->hOwner) != FALSE;
+			pState->bSeen = true;
+		}
+		else if (_uMessage == WM_NCDESTROY) { ::RemoveWindowSubclass(_hWnd, &enabled_at_destroy, _nId); }
+		return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam));
+	}
+
+	// 이 스레드의 키 상태표만 바꾼다(실제 입력은 만들지 않는다).
+	void hold_keys(std::initializer_list<int> _Keys)
+	{
+		BYTE State[256]{};
+		REQUIRE(::GetKeyboardState(State));
+		for (const int nKey : { VK_SHIFT, VK_CONTROL, VK_MENU }) { State[nKey] &= 0x7f; }
+		for (const int nKey : _Keys) { State[nKey] |= 0x80; }
+		REQUIRE(::SetKeyboardState(State));
+	}
+
+	// 모달 루프가 닫히지 않으면 시험이 멈추는 대신 실패하게 한다. 동시에 하나만 쓴다.
+	class C_MODAL_WATCHDOG
+	{
+	public:
+		explicit C_MODAL_WATCHDOG(C_SETTINGS_DIALOG& _Dialog, UINT _nLimitMs = 10000)
+		{
+			s_pDialog = &_Dialog;
+			s_bFired = false;
+			m_nTimer = ::SetTimer(nullptr, 0, _nLimitMs, &C_MODAL_WATCHDOG::expire_);
+			REQUIRE(m_nTimer != 0);
+		}
+		~C_MODAL_WATCHDOG() { ::KillTimer(nullptr, m_nTimer); s_pDialog = nullptr; }
+		bool Fired() const { return(s_bFired); }
+
+	private:
+		static void CALLBACK expire_(HWND, UINT, UINT_PTR, DWORD)
+		{
+			s_bFired = true;
+			if (s_pDialog) { s_pDialog->Cancel(); }
+		}
+
+		inline static C_SETTINGS_DIALOG* s_pDialog{ nullptr };
+		inline static bool s_bFired{ false };
+		UINT_PTR m_nTimer{ 0 };
+	};
+
+	// RunModal 안에서 한 박자에 한 단계씩 돌린다. 앞 단계에서 부친 키는 다음 박자 전에 처리된다.
+	bool run_modal(C_SETTINGS_DIALOG& _Dialog, C_SETTINGS_FIXTURE& _Fixture,
+		const std::vector<std::function<void()>>& _Steps, std::size_t* _pnDone = nullptr)
+	{
+		const HWND hOwner = _Fixture.Parent().hwnd();
+		std::size_t nStep = 0;
+		_Fixture.Parent().set_handler([&](UINT _uMessage, WPARAM _wParam, LPARAM, LRESULT& _nResult) {
+			if (_uMessage != WM_TIMER) { return(false); }
+			if (nStep < _Steps.size() && _Dialog.IsOpen()) { _Steps[nStep++](); }
+			else { ::KillTimer(hOwner, _wParam); }
+			_nResult = 0;
+			return(true);
+		});
+		BYTE Saved[256]{};
+		REQUIRE(::GetKeyboardState(Saved));
+		bool bAccepted = false;
+		{
+			const C_MODAL_WATCHDOG Watchdog(_Dialog);
+			::SetTimer(hOwner, 1, 30, nullptr);
+			bAccepted = _Dialog.RunModal(module(), hOwner);
+			::KillTimer(hOwner, 1);
+			CHECK_FALSE(Watchdog.Fired());
+		}
+		::SetKeyboardState(Saved);
+		_Fixture.Parent().set_handler(nullptr);
+		if (_pnDone) { *_pnDone = nStep; }
+		return(bAccepted);
+	}
 }
 
-TEST_CASE("PLAN-W3-0008 settings dialog saves and cancels the option",
+TEST_CASE("PLAN-W3-0008 settings dialog saves and cancels the option (dialog half)",
 	"[par2-settings][PLAN-W3-0008]")
 {
 	C_SETTINGS_FIXTURE Fixture;
@@ -385,13 +498,22 @@ TEST_CASE("PLAN-W3-0010 opening settings wires the dialog back to the window (di
 	::DestroyMenu(hMenu);
 }
 
-TEST_CASE("PLAN-W3-0012 both multi selection entry points are actually reachable",
+TEST_CASE("PLAN-W3-0012 both multi selection entry points are actually reachable (dialog half)",
 	"[par2-settings][PLAN-W3-0012]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	const HMENU hMenu = shell::CreateRuntimeMenu();
 	REQUIRE(hMenu);
-	CHECK(::GetMenuState(hMenu, IDM_MULTI_SELECTION, MF_BYCOMMAND) != static_cast<UINT>(-1));
+	// 원본은 항목이 "보기" 메뉴에 있는지 본다 - 메뉴 막대 어딘가가 아니라 그 하위 메뉴다.
+	HMENU hView = nullptr;
+	for (int i = 0; i < ::GetMenuItemCount(hMenu); ++i)
+	{
+		wchar_t Title[32]{};
+		::GetMenuStringW(hMenu, static_cast<UINT>(i), Title, 32, MF_BYPOSITION);
+		if (std::wstring(Title) == L"보기") { hView = ::GetSubMenu(hMenu, i); }
+	}
+	REQUIRE(hView);
+	CHECK(::GetMenuState(hView, IDM_MULTI_SELECTION, MF_BYCOMMAND) != static_cast<UINT>(-1));
 	::DestroyMenu(hMenu);
 
 	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
@@ -404,7 +526,7 @@ TEST_CASE("PLAN-W3-0012 both multi selection entry points are actually reachable
 }
 
 TEST_CASE("PLAN-W3-0029 settings dialog persists every P0 value (dialog half)",
-	"[par2-settings][PLAN-W3-0029]")
+	"[par2-settings][PLAN-W3-0029][WTL-CAP-PD-038]")
 {
 	C_SETTINGS_FIXTURE Fixture;
 	const std::string sSplit = Fixture.Policy().sSplitPolicy;
@@ -442,6 +564,15 @@ TEST_CASE("PLAN-W3-0029 settings dialog persists every P0 value (dialog half)",
 	CHECK(Policy.nTrashRetentionDays == 45);
 	// 장치 값은 파일까지 내려간다.
 	CHECK(std::filesystem::exists(Fixture.AppData().IniPath()));
+	// 장치 설정과 데이터 정책은 갈려 산다 - 장치 파일에는 정책 키가 없다(값은 16진이라 키로 본다).
+	const std::string sIni = file_bytes(Fixture.AppData().IniPath());
+	CHECK(sIni.find("cards/multi_selection_enabled=") != std::string::npos);
+	CHECK(sIni.find("backup/location=") != std::string::npos);
+	for (const char* pszPolicy : { "idle", "split", "preview", "interval", "retention" })
+	{
+		INFO(pszPolicy);
+		CHECK(sIni.find(pszPolicy) == std::string::npos);
+	}
 	C_WIN32_FILE_SYSTEM FileSystem;
 	C_WIN32_DEVICE_SETTINGS Reopened(FileSystem, L"Software\\pyNote\\par2Tests\\" + unique_name(L"none_"));
 	REQUIRE(Reopened.Initialize());
@@ -467,6 +598,17 @@ TEST_CASE("PAR2-SETTINGS cancel escape and close write nothing", "[par2-settings
 		if (nPath == 0) { command(Dialog, IDCANCEL, E_CONTROL::Cancel); }
 		else if (nPath == 1) { ::SendMessageW(Dialog.Hwnd(), WM_CLOSE, 0, 0); }
 		else { Dialog.Cancel(); }
+		CHECK_FALSE(Dialog.IsOpen());
+	}
+	{
+		// Esc 는 모달 루프가 처리한다. 글 입력 칸에서 누른다.
+		C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+		CHECK_FALSE(run_modal(Dialog, Fixture, { [&]() {
+			change_everything(Dialog);
+			const HWND hEdit = Dialog.Control(E_CONTROL::BackupLocation);
+			::SetFocus(hEdit);
+			::PostMessageW(hEdit, WM_KEYDOWN, VK_ESCAPE, 1);
+		} }));
 		CHECK_FALSE(Dialog.IsOpen());
 	}
 
@@ -660,8 +802,8 @@ TEST_CASE("PAR2-SETTINGS editable combos and backup location follow the original
 	{
 		C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Ports);
 		open(Dialog, Fixture);
-		// 설치되지 않은 글꼴은 첫 항목을 보이되 손대지 않으면 값을 지킨다.
-		CHECK(text_of(Dialog, E_CONTROL::FontFamily) == L"Arial");
+		// 설치되지 않은 글꼴은 그 이름을 보이고 손대지 않으면 값을 지킨다.
+		CHECK(text_of(Dialog, E_CONTROL::FontFamily) == L"Not Installed Sans");
 		command(Dialog, 0, E_CONTROL::BackupBrowse);
 		CHECK(text_of(Dialog, E_CONTROL::BackupLocation).empty());
 		Picked = L"D:\\par2\\backup folder";
@@ -714,13 +856,15 @@ TEST_CASE("PAR2-SETTINGS failures keep the dialog honest", "[par2-settings]")
 	const std::string sRow = Fixture.PolicyRow();
 	auto Ports = Fixture.Ports();
 	Ports.SavePolicy = [](const shell::S_DATA_POLICY&) { return(false); };
+	Ports.PolicyError = []() { return(std::string(reinterpret_cast<const char*>(u8"저장 거부 사유"))); };
 	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Ports);
 	open(Dialog, Fixture);
 	set_text(Dialog, E_CONTROL::TimeZone, L"UTC");
 	CHECK_FALSE(Dialog.Apply());
 	CHECK(Dialog.IsOpen());
 	CHECK(Fixture.Applied == 0);
-	CHECK(Fixture.Errors.size() == 2);
+	REQUIRE(Fixture.Errors.size() == 2);
+	CHECK(Fixture.Errors.back() == L"데이터 정책을 저장하지 못했습니다. 저장 거부 사유");
 	CHECK(Fixture.PolicyRow() == sRow);
 	// 원본 QSettings.setValue 는 정책 저장 예외 뒤에도 남는다.
 	CHECK(Fixture.Text("display/timezone") == L"UTC");
@@ -747,8 +891,11 @@ TEST_CASE("PAR2-SETTINGS modal run disables the owner and Enter saves while Esca
 		return(true);
 	});
 
+	// 키 처리가 깨지면 모달 루프가 끝나지 않는다 - 감시 타이머가 닫고 실패로 남긴다.
+	const C_MODAL_WATCHDOG Watchdog(Dialog, 20000);
 	::SetTimer(hOwner, 1, 10, nullptr);
 	CHECK_FALSE(Dialog.RunModal(module(), hOwner));
+	CHECK_FALSE(Watchdog.Fired());
 	CHECK(bOwnerDisabled);
 	CHECK(::IsWindowEnabled(hOwner));
 	CHECK_FALSE(Dialog.IsOpen());
@@ -760,4 +907,384 @@ TEST_CASE("PAR2-SETTINGS modal run disables the owner and Enter saves while Esca
 	CHECK(::IsWindowEnabled(hOwner));
 	CHECK(Fixture.Bool("cards/multi_selection_enabled"));
 	CHECK(Fixture.Applied == 1);
+	CHECK_FALSE(Watchdog.Fired());
+}
+
+TEST_CASE("PAR2-SETTINGS modal run blocks every other window of the thread and restores them",
+	"[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	TestWindow Other(pynote::harness::TestWindowOptions{ L"par2 other window", 300, 200, true });
+	TestWindow Disabled(pynote::harness::TestWindowOptions{ L"par2 disabled window", 300, 200, true });
+	::EnableWindow(Disabled.hwnd(), FALSE);
+	const HWND hOwner = Fixture.Parent().hwnd();
+
+	S_AT_DESTROY AtDestroy{ Other.hwnd(), hOwner, false, false, false };
+
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	bool bOtherDisabled = false;
+	bool bOwnerDisabled = false;
+	bool bDialogEnabled = false;
+	CHECK_FALSE(run_modal(Dialog, Fixture, { [&]() {
+		bOtherDisabled = !::IsWindowEnabled(Other.hwnd());
+		bOwnerDisabled = !::IsWindowEnabled(hOwner);
+		bDialogEnabled = ::IsWindowEnabled(Dialog.Hwnd()) != FALSE;
+		REQUIRE(::SetWindowSubclass(Dialog.Hwnd(), enabled_at_destroy, 7, reinterpret_cast<DWORD_PTR>(&AtDestroy)));
+		::PostMessageW(Dialog.Hwnd(), WM_CLOSE, 0, 0);
+	} }));
+	CHECK(bOtherDisabled);
+	CHECK(bOwnerDisabled);
+	CHECK(bDialogEnabled);
+	// 대화상자가 없어지기 전에 되살아나 있어야 활성화가 소유 창으로 돌아간다.
+	REQUIRE(AtDestroy.bSeen);
+	CHECK(AtDestroy.bOther);
+	CHECK(AtDestroy.bOwner);
+	CHECK(::IsWindowEnabled(Other.hwnd()));
+	CHECK_FALSE(::IsWindowEnabled(Disabled.hwnd()));
+}
+
+TEST_CASE("PAR2-SETTINGS modifier keys keep escape and enter from closing", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	const auto press = [&Dialog](E_CONTROL _eControl, std::initializer_list<int> _Keys, WPARAM _nKey) {
+		::SetFocus(Dialog.Control(_eControl));
+		hold_keys(_Keys);
+		::PostMessageW(Dialog.Control(_eControl), WM_KEYDOWN, _nKey, 1);
+	};
+	std::size_t nDone = 0;
+	CHECK_FALSE(run_modal(Dialog, Fixture, {
+		[&]() { set_checked(Dialog, true); press(E_CONTROL::FontSize, { VK_SHIFT }, VK_ESCAPE); },
+		[&]() { press(E_CONTROL::FontSize, { VK_CONTROL }, VK_ESCAPE); },
+		[&]() { press(E_CONTROL::MultiSelection, { VK_CONTROL, VK_SHIFT }, VK_ESCAPE); },
+		[&]() { press(E_CONTROL::FontSize, { VK_SHIFT }, VK_RETURN); },
+		[&]() { press(E_CONTROL::MultiSelection, { VK_CONTROL }, VK_RETURN); },
+		// 단추에 초점이 있는 Enter 는 수식키가 있어도 그 단추를 누른다.
+		[&]() { press(E_CONTROL::Cancel, { VK_SHIFT }, VK_RETURN); },
+	}, &nDone));
+	CHECK(nDone == 6);
+	CHECK(Fixture.Applied == 0);
+	CHECK_FALSE(Fixture.Bool("cards/multi_selection_enabled"));
+}
+
+TEST_CASE("PAR2-SETTINGS typed text completes inline like the original combos", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	open(Dialog, Fixture);
+	const HWND hZone = combo_edit(Dialog, E_CONTROL::TimeZone);
+	const HWND hFamily = combo_edit(Dialog, E_CONTROL::FontFamily);
+	const HWND hFormat = combo_edit(Dialog, E_CONTROL::TimeFormat);
+	using S = std::pair<DWORD, DWORD>;
+
+	// 친 글자는 그대로 두고 뒤를 항목의 글자로 채워 선택한다.
+	retype(hZone, L"u");
+	CHECK(control_text(hZone) == L"uTC");
+	CHECK(selection(hZone) == S{ 1, 3 });
+	// Backspace 와 Delete 는 선택만 지우고 다시 채우지 않는다.
+	::SendMessageW(hZone, WM_CHAR, L'\b', 1);
+	CHECK(control_text(hZone) == L"u");
+	::SendMessageW(hZone, WM_CHAR, L'\b', 1);
+	CHECK(control_text(hZone).empty());
+	retype(hZone, L"u");
+	::SendMessageW(hZone, WM_KEYDOWN, VK_DELETE, 1);
+	CHECK(control_text(hZone) == L"u");
+
+	retype(hZone, L"ASIA");
+	CHECK(control_text(hZone) == L"ASIA/Seoul");
+	CHECK(selection(hZone) == S{ 4, 10 });
+	retype(hZone, L"ux");
+	CHECK(control_text(hZone) == L"ux");
+	retype(hZone, L" u");
+	CHECK(control_text(hZone) == L" u");
+
+	// 가운데에 친 글자: 글 전체가 항목의 앞부분이 되면 캐럿 뒤를 항목으로 채운다.
+	const auto insert = [hZone](const wchar_t* _pszText, int _nCaret, wchar_t _ch) {
+		::SetWindowTextW(hZone, _pszText);
+		::SendMessageW(hZone, EM_SETSEL, _nCaret, _nCaret);
+		::SendMessageW(hZone, WM_CHAR, _ch, 1);
+		return(control_text(hZone));
+	};
+	CHECK(insert(L"Aia", 1, L's') == L"Asia/Seoul");
+	CHECK(selection(hZone) == S{ 2, 10 });
+	CHECK(insert(L"ystem", 0, L's') == L"system");
+	CHECK(selection(hZone) == S{ 1, 6 });
+	CHECK(insert(L"syem", 2, L's') == L"sysem");
+
+	retype(hZone, L"asia");
+	CHECK(control_text(hZone) == L"asia/Seoul");
+	retype(hFamily, L"cons");
+	CHECK(control_text(hFamily) == L"consolas");
+	retype(hFormat, L"yyyy");
+	CHECK(control_text(hFormat) == L"yyyy-MM-dd HH:mm");
+	retype(hFormat, L"yyyy-MM-dd HH:mm:");
+	CHECK(control_text(hFormat) == L"yyyy-MM-dd HH:mm:ss");
+	retype(hFormat, L"yyyy년");
+	CHECK(control_text(hFormat) == L"yyyy년 M월 d일 AP h:mm");
+
+	// 초점을 떠나면 대소문자만 다른 글은 항목 표기가 된다.
+	::SetFocus(hZone);
+	retype(hZone, L"asia");
+	::SetFocus(Dialog.Control(E_CONTROL::FontSize));
+	CHECK(control_text(hZone) == L"Asia/Seoul");
+
+	// 저장값은 원본과 같다.
+	retype(hZone, L"u");
+	retype(hFamily, L"cons");
+	retype(hFormat, L"yyyy");
+	REQUIRE(Dialog.Apply());
+	CHECK(Fixture.Text("display/timezone") == L"UTC");
+	CHECK(Fixture.Text("editor/font_family") == L"Consolas");
+	CHECK(Fixture.Text("display/time_format") == L"yyyy-MM-dd HH:mm");
+}
+
+TEST_CASE("PAR2-SETTINGS Enter accepts a pending completion before it saves", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	std::wstring sAfterFirst;
+	std::pair<DWORD, DWORD> SelectionAfterFirst{};
+	std::size_t nDone = 0;
+	const auto enter = [&Dialog]() {
+		const HWND hZone = combo_edit(Dialog, E_CONTROL::TimeZone);
+		::PostMessageW(hZone, WM_KEYDOWN, VK_RETURN, 1);
+	};
+	CHECK(run_modal(Dialog, Fixture, {
+		[&]() {
+			const HWND hZone = combo_edit(Dialog, E_CONTROL::TimeZone);
+			::SetFocus(hZone);
+			retype(hZone, L"u");
+			enter();
+		},
+		[&]() {
+			const HWND hZone = combo_edit(Dialog, E_CONTROL::TimeZone);
+			sAfterFirst = control_text(hZone);
+			SelectionAfterFirst = selection(hZone);
+			enter();
+		},
+	}, &nDone));
+	CHECK(nDone == 2);
+	CHECK(sAfterFirst == L"UTC");
+	CHECK(SelectionAfterFirst == std::pair<DWORD, DWORD>{ 3, 3 });
+	CHECK(Fixture.Applied == 1);
+	CHECK(Fixture.Text("display/timezone") == L"UTC");
+}
+
+TEST_CASE("PAR2-SETTINGS a composing input method is not completed until it commits", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	bool bComposing = true;
+	auto Ports = Fixture.Ports();
+	Ports.IsComposing = [&bComposing](HWND) { return(bComposing); };
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Ports);
+	open(Dialog, Fixture);
+	const HWND hZone = combo_edit(Dialog, E_CONTROL::TimeZone);
+	retype(hZone, L"u");
+	CHECK(control_text(hZone) == L"u");
+	::SendMessageW(hZone, WM_IME_COMPOSITION, 0, GCS_RESULTSTR);
+	pynote::harness::drain_messages();
+	CHECK(control_text(hZone) == L"u");
+
+	bComposing = false;
+	::SendMessageW(hZone, WM_IME_COMPOSITION, 0, GCS_RESULTSTR);
+	pynote::harness::drain_messages();
+	CHECK(control_text(hZone) == L"uTC");
+	// 뒤따르는 확정 알림이 걸어 둔 선택을 풀지 않는다.
+	::SendMessageW(hZone, WM_IME_COMPOSITION, 0, GCS_RESULTSTR);
+	pynote::harness::drain_messages();
+	CHECK(selection(hZone) == std::pair<DWORD, DWORD>{ 1, 3 });
+}
+
+TEST_CASE("PAR2-SETTINGS control backspace leaves no control character in the text fields",
+	"[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	open(Dialog, Fixture);
+	const HWND hEdits[] = { combo_edit(Dialog, E_CONTROL::TimeFormat), combo_edit(Dialog, E_CONTROL::TimeZone),
+		combo_edit(Dialog, E_CONTROL::FontFamily), Dialog.Control(E_CONTROL::BackupLocation) };
+	for (const HWND hEdit : hEdits)
+	{
+		::SetWindowTextW(hEdit, L"abc def");
+		::SendMessageW(hEdit, EM_SETSEL, 7, 7);
+		::SendMessageW(hEdit, WM_CHAR, 0x7f, 1);
+		CHECK(control_text(hEdit) == L"abc def");
+	}
+}
+
+TEST_CASE("PAR2-SETTINGS stepping follows the original spin boxes", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	const std::wstring sPreview = std::to_wstring(Fixture.Policy().nPreviewLines);
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	open(Dialog, Fixture);
+	const HWND hSize = Dialog.Control(E_CONTROL::FontSize);
+	const auto key = [](HWND _hWnd, WPARAM _nKey) { ::SendMessageW(_hWnd, WM_KEYDOWN, _nKey, 1); };
+	BYTE Saved[256]{};
+	REQUIRE(::GetKeyboardState(Saved));
+
+	// 덜 친 글에서는 되돌리기만 한다.
+	retype(hSize, L"5");
+	key(hSize, VK_UP);
+	CHECK(control_text(hSize) == L"11");
+	CHECK(selection(hSize) == std::pair<DWORD, DWORD>{ 0, 2 });
+	const HWND hPreview = Dialog.Control(E_CONTROL::PreviewLines);
+	::SendMessageW(hPreview, EM_SETSEL, 0, -1);
+	::SendMessageW(hPreview, WM_CHAR, L'\b', 1);
+	REQUIRE(control_text(hPreview).empty());
+	key(hPreview, VK_UP);
+	CHECK(control_text(hPreview) == sPreview);
+
+	hold_keys({ VK_CONTROL });
+	key(hSize, VK_UP);
+	CHECK(control_text(hSize) == L"21");
+	key(hSize, VK_DOWN);
+	CHECK(control_text(hSize) == L"11");
+	// PageUp 은 Ctrl 을 눌러도 10단계다.
+	key(hSize, VK_PRIOR);
+	CHECK(control_text(hSize) == L"21");
+
+	// Ctrl 을 누른 채 위 단추.
+	const HWND hSpin = ::GetWindow(hSize, GW_HWNDNEXT);
+	NMUPDOWN Delta{};
+	Delta.hdr.hwndFrom = hSpin;
+	Delta.hdr.code = UDN_DELTAPOS;
+	Delta.iDelta = 1;
+	::SendMessageW(Dialog.Hwnd(), WM_NOTIFY, 0, reinterpret_cast<LPARAM>(&Delta));
+	CHECK(control_text(hSize) == L"31");
+	REQUIRE(::SetKeyboardState(Saved));
+
+	// 단추를 누르고 있어도 가속하지 않는다.
+	int nSpins = 0;
+	for (HWND hChild = ::GetWindow(Dialog.Hwnd(), GW_CHILD); hChild; hChild = ::GetWindow(hChild, GW_HWNDNEXT))
+	{
+		wchar_t Class[32]{};
+		::GetClassNameW(hChild, Class, 32);
+		if (::_wcsicmp(Class, UPDOWN_CLASSW) != 0) { continue; }
+		++nSpins;
+		UDACCEL Accel[4]{};
+		CHECK(::SendMessageW(hChild, UDM_GETACCEL, 4, reinterpret_cast<LPARAM>(Accel)) == 1);
+		CHECK(Accel[0].nSec == 0);
+		CHECK(Accel[0].nInc == 1);
+	}
+	CHECK(nSpins == 6);
+}
+
+TEST_CASE("PAR2-SETTINGS the folder picker can start in the stored folder", "[par2-settings]")
+{
+	const HRESULT hCom = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	for (const wchar_t* pszPath : { L"C:/Windows", L"C:\\Windows" })
+	{
+		IShellItem* pItem = nullptr;
+		CHECK(SUCCEEDED(shell::CreateFolderItem(pszPath, &pItem)));
+		if (pItem) { pItem->Release(); }
+	}
+	if (SUCCEEDED(hCom)) { ::CoUninitialize(); }
+}
+
+TEST_CASE("PAR2-SETTINGS dialog stays inside the work area of a partly hidden owner", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	const HWND hOwner = Fixture.Parent().hwnd();
+	MONITORINFO Monitor{};
+	Monitor.cbSize = sizeof(Monitor);
+	REQUIRE(::GetMonitorInfoW(::MonitorFromWindow(hOwner, MONITOR_DEFAULTTOPRIMARY), &Monitor));
+	const POINT Places[] = { { Monitor.rcWork.left - 600, Monitor.rcWork.top - 400 },
+		{ Monitor.rcWork.right - 100, Monitor.rcWork.bottom - 100 } };
+	for (const POINT& Place : Places)
+	{
+		REQUIRE(::SetWindowPos(hOwner, nullptr, Place.x, Place.y, 0, 0,
+			SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+		C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+		open(Dialog, Fixture);
+		RECT Window{};
+		::GetWindowRect(Dialog.Hwnd(), &Window);
+		MONITORINFO Shown{};
+		Shown.cbSize = sizeof(Shown);
+		REQUIRE(::GetMonitorInfoW(::MonitorFromWindow(hOwner, MONITOR_DEFAULTTONEAREST), &Shown));
+		CHECK(Window.left >= Shown.rcWork.left);
+		CHECK(Window.top >= Shown.rcWork.top);
+		CHECK(Window.right <= Shown.rcWork.right);
+		CHECK(Window.bottom <= Shown.rcWork.bottom);
+	}
+}
+
+TEST_CASE("PAR2-SETTINGS installed fonts and the default family come from the system", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	auto Ports = Fixture.Ports();
+	Ports.ListFontFamilies = nullptr;
+	Ports.DefaultFontFamily = nullptr;
+	{
+		C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Ports);
+		open(Dialog, Fixture);
+		const HWND hCombo = Dialog.Control(E_CONTROL::FontFamily);
+		const auto nCount = ::SendMessageW(hCombo, CB_GETCOUNT, 0, 0);
+		REQUIRE(nCount > 10);
+		std::vector<std::wstring> Items;
+		for (LRESULT i = 0; i < nCount; ++i)
+		{
+			wchar_t Buffer[128]{};
+			::SendMessageW(hCombo, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(Buffer));
+			Items.emplace_back(Buffer);
+			CHECK(Buffer[0] != L'@');
+		}
+		CHECK(std::find(Items.begin(), Items.end(), L"Arial") != Items.end());
+		NONCLIENTMETRICSW Metrics{};
+		Metrics.cbSize = sizeof(Metrics);
+		REQUIRE(::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0,
+			::GetDpiForWindow(Dialog.Hwnd())));
+		CHECK(::_wcsicmp(text_of(Dialog, E_CONTROL::FontFamily).c_str(), Metrics.lfMessageFont.lfFaceName) == 0);
+	}
+	REQUIRE(Fixture.Settings().SetString("editor/font_family", L"arial"));
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Ports);
+	open(Dialog, Fixture);
+	CHECK(text_of(Dialog, E_CONTROL::FontFamily) == L"Arial");
+}
+
+TEST_CASE("PAR2-SETTINGS a settings file that cannot be written keeps the dialog open", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	open(Dialog, Fixture);
+	const std::string sRow = Fixture.PolicyRow();
+	set_text(Dialog, E_CONTROL::PreviewLines, L"9");
+	// 공유 없이 열어 두면 원자 교체가 실패한다.
+	const HANDLE hHeld = ::CreateFileW(Fixture.AppData().IniPath().c_str(), GENERIC_READ, 0, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	REQUIRE(hHeld != INVALID_HANDLE_VALUE);
+	CHECK_FALSE(Dialog.Apply());
+	::CloseHandle(hHeld);
+	CHECK(Dialog.IsOpen());
+	CHECK(Fixture.Applied == 0);
+	// 정책은 이미 저장됐고 장치 파일만 쓰지 못했다.
+	CHECK(Fixture.PolicyRow() != sRow);
+	CHECK(Fixture.Policy().nPreviewLines == 9);
+	REQUIRE(Fixture.Errors.size() == 1);
+	const std::wstring sPrefix = L"설정을 저장하지 못했습니다. ";
+	CHECK(Fixture.Errors[0].compare(0, sPrefix.size(), sPrefix) == 0);
+	CHECK(Fixture.Errors[0].size() > sPrefix.size());
+}
+
+TEST_CASE("PAR2-SETTINGS a locked database keeps the dialog open and tells why", "[par2-settings]")
+{
+	C_SETTINGS_FIXTURE Fixture;
+	const std::string sRow = Fixture.PolicyRow();
+	sqlite3* pHolder = nullptr;
+	REQUIRE(::sqlite3_open(Fixture.DatabasePath().string().c_str(), &pHolder) == SQLITE_OK);
+	C_SETTINGS_DIALOG Dialog(Fixture.Settings(), Fixture.Ports());
+	open(Dialog, Fixture);
+	set_text(Dialog, E_CONTROL::PreviewLines, L"9");
+	REQUIRE(::sqlite3_exec(pHolder, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+	CHECK_FALSE(Dialog.Apply());
+	REQUIRE(::sqlite3_exec(pHolder, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+	::sqlite3_close(pHolder);
+	CHECK(Dialog.IsOpen());
+	CHECK(Fixture.Applied == 0);
+	CHECK(Fixture.PolicyRow() == sRow);
+	REQUIRE(Fixture.Errors.size() == 1);
+	CHECK(Fixture.Errors[0].find(L"데이터 정책을 저장하지 못했습니다. ") == 0);
+	CHECK(Fixture.Errors[0].find(L"locked") != std::wstring::npos);
+	REQUIRE(Dialog.Apply());
+	CHECK(Fixture.Policy().nPreviewLines == 9);
 }

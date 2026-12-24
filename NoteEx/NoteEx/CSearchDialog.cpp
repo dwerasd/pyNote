@@ -91,6 +91,12 @@ namespace
 		return(sResult);
 	}
 
+	// 원본 QDialog 는 수식키 없는 Esc 에만 닫힌다(실측).
+	bool plain_key()
+	{
+		return(::GetKeyState(VK_SHIFT) >= 0 && ::GetKeyState(VK_CONTROL) >= 0 && ::GetKeyState(VK_MENU) >= 0);
+	}
+
 	void set_column_width(HWND _hList, int _nColumn, int _nWidth)
 	{
 		::SendMessageW(_hList, LVM_SETCOLUMNWIDTH, static_cast<WPARAM>(_nColumn), MAKELPARAM(_nWidth, 0));
@@ -165,7 +171,7 @@ void C_SEARCH_DIALOG::Show(HWND _hOwner)
 {
 	if (!m_hWnd) { return; }
 	::SetWindowLongPtrW(m_hWnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(_hOwner));
-	// 원본 QDialog 는 사용자가 옮기기 전까지 띄울 때마다 부모 가운데에 둔다.
+	// 원본 QDialog 는 숨었다 다시 뜰 때마다 부모 가운데에 둔다 - 사용자가 옮겼어도 그렇다(실측).
 	if (!::IsWindowVisible(m_hWnd)) { this->center_over_(_hOwner); }
 	::ShowWindow(m_hWnd, SW_SHOWNORMAL);
 	::SetForegroundWindow(m_hWnd);
@@ -383,7 +389,6 @@ void C_SEARCH_DIALOG::stretch_last_column_()
 
 void C_SEARCH_DIALOG::center_over_(HWND _hOwner)
 {
-	if (m_bUserMoved) { return; }
 	RECT Window{};
 	RECT Base{};
 	::GetWindowRect(m_hWnd, &Window);
@@ -435,7 +440,7 @@ LRESULT CALLBACK C_SEARCH_DIALOG::QuerySubclass(HWND _hWnd, UINT _uMessage, WPAR
 	switch (_uMessage)
 	{
 	case WM_KEYDOWN:
-		if (_wParam == VK_ESCAPE) { pDialog->Hide(); return(0); }
+		if (_wParam == VK_ESCAPE) { if (plain_key()) { pDialog->Hide(); } return(0); }
 		if (_wParam == VK_TAB) { ::SetFocus(pDialog->m_hResults); return(0); }
 		if (_wParam == VK_RETURN) { return(0); }
 		break;
@@ -502,7 +507,7 @@ LRESULT CALLBACK C_SEARCH_DIALOG::ResultsSubclass(HWND _hWnd, UINT _uMessage, WP
 		return(nResult);
 	}
 	case WM_KEYDOWN:
-		if (_wParam == VK_ESCAPE) { pDialog->Hide(); return(0); }
+		if (_wParam == VK_ESCAPE) { if (plain_key()) { pDialog->Hide(); } return(0); }
 		if (_wParam == VK_TAB)
 		{
 			::SetFocus(pDialog->m_hQuery);
@@ -580,20 +585,6 @@ LRESULT C_SEARCH_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARAM 
 	case WM_SIZE:
 		this->layout_();
 		return(0);
-	case WM_ENTERSIZEMOVE:
-	{
-		RECT Window{};
-		::GetWindowRect(m_hWnd, &Window);
-		m_MoveStart = POINT{ Window.left, Window.top };
-		break;
-	}
-	case WM_EXITSIZEMOVE:
-	{
-		RECT Window{};
-		::GetWindowRect(m_hWnd, &Window);
-		if (Window.left != m_MoveStart.x || Window.top != m_MoveStart.y) { m_bUserMoved = true; }
-		break;
-	}
 	case WM_DPICHANGED:
 	{
 		m_nDpi = HIWORD(_wParam);
@@ -603,6 +594,14 @@ LRESULT C_SEARCH_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARAM 
 			pSuggested->right - pSuggested->left, pSuggested->bottom - pSuggested->top,
 			SWP_NOZORDER | SWP_NOACTIVATE);
 		this->layout_();
+		// 열 폭은 픽셀이라 새 글꼴로 다시 잰다. 아직 검색한 적이 없으면 처음 폭만 새 배율로 옮긴다.
+		if (m_nMatchContentWidth > 0) { this->resize_columns_(); }
+		else
+		{
+			set_column_width(m_hResults, 0, this->scale_(COLUMN_WIDTH));
+			set_column_width(m_hResults, 1, this->scale_(COLUMN_WIDTH));
+			this->stretch_last_column_();
+		}
 		return(0);
 	}
 	case WM_NCDESTROY:
@@ -617,7 +616,6 @@ LRESULT C_SEARCH_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARAM 
 		m_Targets.clear();
 		m_sLastQuery.clear();
 		m_nMatchContentWidth = 0;
-		m_bUserMoved = false;
 		if (m_hFont) { ::DeleteObject(m_hFont); m_hFont = nullptr; }
 		break;
 	default:

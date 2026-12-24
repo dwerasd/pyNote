@@ -4,9 +4,11 @@
 #include "CSettingsDialog.h"
 
 #include "pynote/core/storage/data_policy_store.h"
+#include "pynote/core/storage/database.h"
 #include "pynote/platform/win32_device_settings.h"
 
 #include <commctrl.h>
+#include <imm.h>
 #include <shobjidl_core.h>
 
 #include <algorithm>
@@ -22,6 +24,7 @@
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "shell32")
 #pragma comment(lib, "gdi32")
+#pragma comment(lib, "imm32")
 
 namespace
 {
@@ -31,6 +34,9 @@ namespace
 	constexpr wchar_t SETTINGS_CLASS[] = L"NoteExSettingsDialog";
 	constexpr int CONTROL_ID_BASE = 2200;
 	constexpr UINT_PTR NUMERIC_SUBCLASS_ID = 1;
+	constexpr UINT_PTR TEXT_SUBCLASS_ID = 2;
+	// IME 확정 글자를 입력 칸이 다 받은 뒤에 완성하려고 자기에게 부치는 메시지다.
+	constexpr UINT WM_COMPLETE_TEXT = WM_APP + 1;
 
 	// 원본 QFormLayout 의 행 순서다. 색인은 m_Labels 와 같다.
 	constexpr const wchar_t* ROW_LABELS[] = {
@@ -120,6 +126,18 @@ namespace
 		return(Result);
 	}
 
+	std::wstring combo_item(HWND _hCombo, LRESULT _nIndex)
+	{
+		const auto nLength = ::SendMessageW(_hCombo, CB_GETLBTEXTLEN, static_cast<WPARAM>(_nIndex), 0);
+		if (nLength <= 0) { return(std::wstring()); }
+		std::wstring sItem(static_cast<std::size_t>(nLength) + 1, L'\0');
+		::SendMessageW(_hCombo, CB_GETLBTEXT, static_cast<WPARAM>(_nIndex), reinterpret_cast<LPARAM>(sItem.data()));
+		sItem.resize(static_cast<std::size_t>(nLength));
+		return(sItem);
+	}
+
+	bool key_down(int _nKey) { return(::GetKeyState(_nKey) < 0); }
+
 	bool message_font(UINT _nDpi, LOGFONTW* _pFont)
 	{
 		NONCLIENTMETRICSW Metrics{};
@@ -191,7 +209,8 @@ namespace pynote::shell
 	double BoundNumericValue(double _dValue, const S_NUMERIC_SPEC& _Spec)
 	{
 		if (std::isnan(_dValue)) { return(_Spec.dMinimum); }
-		// printf 의 반올림은 원본(Qt)의 'f' 형식 반올림과 같은 정확 반올림이다.
+		// printf 로 표시 자릿수에 맞춘다. 정확히 절반인 값(2.125)은 원본(Qt)이 올리고(2.13) 이 런타임은
+		// 짝수로 간다(2.12) - 알려진 차이다. 화면에서는 만들 수 없고 DB 를 밖에서 고쳐야만 생긴다.
 		char Buffer[400]{};
 		std::snprintf(Buffer, sizeof(Buffer), "%.*f", _Spec.nDecimals, _dValue);
 		return(std::clamp(std::strtod(Buffer, nullptr), _Spec.dMinimum, _Spec.dMaximum));
@@ -208,6 +227,14 @@ namespace pynote::shell
 				std::chrono::system_clock::now().time_since_epoch()).count();
 			return(pynote::core::storage::SaveDataPolicy(_Database, Update, nNowUs));
 		};
+		_Ports.PolicyError = [&_Database]() { return(_Database.LastError()); };
+	}
+
+	HRESULT CreateFolderItem(const std::wstring& _sPath, IShellItem** _ppItem)
+	{
+		std::wstring sNative = _sPath;
+		std::replace(sNative.begin(), sNative.end(), L'/', L'\\');
+		return(::SHCreateItemFromParsingName(sNative.c_str(), nullptr, IID_PPV_ARGS(_ppItem)));
 	}
 
 	std::optional<std::wstring> PickBackupFolder(HWND _hOwner, const std::wstring& _sStart)
@@ -224,7 +251,7 @@ namespace pynote::shell
 		pDialog->SetOptions(nOptions | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
 		pDialog->SetTitle(L"백업 위치");
 		IShellItem* pStart = nullptr;
-		if (SUCCEEDED(::SHCreateItemFromParsingName(_sStart.c_str(), nullptr, IID_PPV_ARGS(&pStart))))
+		if (SUCCEEDED(CreateFolderItem(_sStart, &pStart)))
 		{
 			pDialog->SetFolder(pStart);
 			pStart->Release();
@@ -292,12 +319,22 @@ bool C_SETTINGS_DIALOG::Open(HINSTANCE _hInstance, HWND _hOwner)
 		static_cast<DWORD>(::GetWindowLongW(m_hWnd, GWL_EXSTYLE)), m_nDpi);
 	const int nWidth = Frame.right - Frame.left;
 	const int nHeight = Frame.bottom - Frame.top;
-	RECT Owner{};
-	UINT nFlags = SWP_NOZORDER | SWP_NOACTIVATE;
-	if (_hOwner && ::GetWindowRect(_hOwner, &Owner))
+	RECT Base{};
+	const UINT nFlags = SWP_NOZORDER | SWP_NOACTIVATE;
+	const bool bOwner = _hOwner && !::IsIconic(_hOwner) && ::GetWindowRect(_hOwner, &Base);
+	MONITORINFO Monitor{};
+	Monitor.cbSize = sizeof(Monitor);
+	if (::GetMonitorInfoW(::MonitorFromWindow(bOwner ? _hOwner : m_hWnd, MONITOR_DEFAULTTONEAREST), &Monitor))
 	{
-		::SetWindowPos(m_hWnd, nullptr, Owner.left + (Owner.right - Owner.left - nWidth) / 2,
-			Owner.top + (Owner.bottom - Owner.top - nHeight) / 2, nWidth, nHeight, nFlags);
+		// 원본 QDialog 처럼 소유 창 가운데에 두되 작업 영역 밖으로 내보내지 않는다(검색 창과 같은 규칙).
+		if (!bOwner) { Base = Monitor.rcWork; }
+		int nX = Base.left + (Base.right - Base.left - nWidth) / 2;
+		int nY = Base.top + (Base.bottom - Base.top - nHeight) / 2;
+		nX = (std::max)(static_cast<int>(Monitor.rcWork.left),
+			(std::min)(nX, static_cast<int>(Monitor.rcWork.right) - nWidth));
+		nY = (std::max)(static_cast<int>(Monitor.rcWork.top),
+			(std::min)(nY, static_cast<int>(Monitor.rcWork.bottom) - nHeight));
+		::SetWindowPos(m_hWnd, nullptr, nX, nY, nWidth, nHeight, nFlags);
 	}
 	else { ::SetWindowPos(m_hWnd, nullptr, 0, 0, nWidth, nHeight, nFlags | SWP_NOMOVE); }
 	this->layout_();
@@ -312,6 +349,8 @@ bool C_SETTINGS_DIALOG::RunModal(HINSTANCE _hInstance, HWND _hOwner)
 	const bool bWasEnabled = _hOwner && ::IsWindowEnabled(_hOwner);
 	m_bModal = true;
 	if (bWasEnabled) { ::EnableWindow(_hOwner, FALSE); }
+	// 원본 exec() 는 응용 전체 모달이다 - 이 스레드의 다른 창도 막는다(대화상자 자신은 남는다).
+	m_ModalGuard.emplace(m_hWnd);
 	MSG Message{};
 	while (m_hWnd)
 	{
@@ -321,6 +360,7 @@ bool C_SETTINGS_DIALOG::RunModal(HINSTANCE _hInstance, HWND _hOwner)
 			if (nResult == 0) { ::PostQuitMessage(static_cast<int>(Message.wParam)); }
 			break;
 		}
+		if (this->swallows_key_(Message)) { continue; }
 		if (!::IsDialogMessageW(m_hWnd, &Message))
 		{
 			::TranslateMessage(&Message);
@@ -328,6 +368,8 @@ bool C_SETTINGS_DIALOG::RunModal(HINSTANCE _hInstance, HWND _hOwner)
 		}
 	}
 	if (m_hWnd) { this->close_(false); }
+	// 창이 밖에서 없어진 경로에서도 막은 창을 되살린다.
+	m_ModalGuard.reset();
 	m_bModal = false;
 	if (bWasEnabled && ::IsWindow(_hOwner)) { ::EnableWindow(_hOwner, TRUE); }
 	return(m_bAccepted);
@@ -338,8 +380,19 @@ bool C_SETTINGS_DIALOG::Apply()
 	// 저장 알림 콜백이 다시 들어오면 두 번 저장한다.
 	if (!m_hWnd || m_bApplying) { return(false); }
 	for (auto& Field : m_Fields) { this->commit_(Field); }
-	const auto report = [this](const wchar_t* _pszMessage) {
-		if (m_Ports.ReportError) { m_Ports.ReportError(_pszMessage); }
+	const auto report = [this](const wchar_t* _pszMessage, const std::string& _sReason) {
+		if (!m_Ports.ReportError) { return; }
+		std::wstring sMessage = _pszMessage;
+		const int nLength = ::MultiByteToWideChar(CP_UTF8, 0, _sReason.data(),
+			static_cast<int>(_sReason.size()), nullptr, 0);
+		if (nLength > 0)
+		{
+			std::wstring sReason(static_cast<std::size_t>(nLength), L'\0');
+			::MultiByteToWideChar(CP_UTF8, 0, _sReason.data(), static_cast<int>(_sReason.size()),
+				sReason.data(), nLength);
+			sMessage += L" " + sReason;
+		}
+		m_Ports.ReportError(sMessage);
 	};
 	m_bApplying = true;
 
@@ -353,7 +406,7 @@ bool C_SETTINGS_DIALOG::Apply()
 			python_strip(window_text(this->Control(E_SETTINGS_CONTROL::BackupLocation))));
 	if (!bStored)
 	{
-		report(L"설정을 저장하지 못했습니다.");
+		report(L"설정을 저장하지 못했습니다.", m_Settings.LastError());
 		m_bApplying = false;
 		return(false);
 	}
@@ -370,11 +423,13 @@ bool C_SETTINGS_DIALOG::Apply()
 	Policy.nTrashRetentionDays =
 		static_cast<std::int64_t>(this->field_of_(E_SETTINGS_CONTROL::TrashRetentionDays).dValue);
 	const bool bSaved = m_Ports.SavePolicy && m_Ports.SavePolicy(Policy);
+	const std::string sPolicyError = !bSaved && m_Ports.PolicyError ? m_Ports.PolicyError() : std::string();
 	// 정책 저장이 실패해도 장치 값은 남긴다 - 원본 QSettings.setValue 는 예외 뒤에도 지연 기록된다.
 	const bool bSynced = m_Settings.Sync();
 	if (!bSaved || !bSynced)
 	{
-		report(bSaved ? L"설정을 저장하지 못했습니다." : L"데이터 정책을 저장하지 못했습니다.");
+		if (bSaved) { report(L"설정을 저장하지 못했습니다.", m_Settings.LastError()); }
+		else { report(L"데이터 정책을 저장하지 못했습니다.", sPolicyError); }
 		m_bApplying = false;
 		return(false);
 	}
@@ -399,7 +454,8 @@ HWND C_SETTINGS_DIALOG::Control(E_SETTINGS_CONTROL _eControl) const noexcept
 void C_SETTINGS_DIALOG::close_(bool _bAccepted)
 {
 	m_bAccepted = _bAccepted;
-	// 창을 없애기 전에 소유 창을 되살려야 활성화가 다른 프로그램으로 넘어가지 않는다.
+	// 창을 없애기 전에 막은 창과 소유 창을 되살려야 활성화가 다른 프로그램으로 넘어가지 않는다.
+	m_ModalGuard.reset();
 	if (m_bModal && ::IsWindow(m_hOwner)) { ::EnableWindow(m_hOwner, TRUE); }
 	if (m_hWnd) { ::DestroyWindow(m_hWnd); }
 }
@@ -430,6 +486,9 @@ bool C_SETTINGS_DIALOG::create_controls_(HINSTANCE _hInstance)
 		Field.hSpin = make(UPDOWN_CLASSW, L"", 0, 0, 0, ROW_HEIGHT);
 		::SendMessageW(Field.hSpin, UDM_SETRANGE32, static_cast<WPARAM>(-10000), 10000);
 		::SendMessageW(Field.hSpin, UDM_SETPOS32, 0, 0);
+		// 원본 스핀 상자는 단추를 누르고 있어도 가속하지 않는다.
+		UDACCEL Accel{ 0, 1 };
+		::SendMessageW(Field.hSpin, UDM_SETACCEL, 1, reinterpret_cast<LPARAM>(&Accel));
 		::SetWindowSubclass(Field.hEdit, &C_SETTINGS_DIALOG::NumericSubclass, NUMERIC_SUBCLASS_ID,
 			reinterpret_cast<DWORD_PTR>(this));
 		m_Fields.push_back(std::move(Field));
@@ -471,6 +530,21 @@ bool C_SETTINGS_DIALOG::create_controls_(HINSTANCE _hInstance)
 	// 원본은 번역기를 싣지 않아 표준 취소 단추가 "Cancel" 로 보인다.
 	place(E_SETTINGS_CONTROL::Cancel, L"BUTTON", L"Cancel", BS_PUSHBUTTON, 0, BUTTON_HEIGHT, IDCANCEL);
 	for (const HWND hControl : m_Controls) { if (!hControl) { return(false); } }
+
+	m_Combos.clear();
+	const auto text_subclass = [this](HWND _hEdit) {
+		::SetWindowSubclass(_hEdit, &C_SETTINGS_DIALOG::TextSubclass, TEXT_SUBCLASS_ID,
+			reinterpret_cast<DWORD_PTR>(this));
+	};
+	for (const E_SETTINGS_CONTROL eControl : { E_SETTINGS_CONTROL::TimeFormat, E_SETTINGS_CONTROL::TimeZone,
+		E_SETTINGS_CONTROL::FontFamily })
+	{
+		COMBOBOXINFO Info{ sizeof(Info) };
+		if (!::GetComboBoxInfo(this->Control(eControl), &Info) || !Info.hwndItem) { return(false); }
+		m_Combos.push_back(S_COMBO_FIELD{ this->Control(eControl), Info.hwndItem });
+		text_subclass(Info.hwndItem);
+	}
+	text_subclass(this->Control(E_SETTINGS_CONTROL::BackupLocation));
 
 	LOGFONTW Font{};
 	if (message_font(m_nDpi, &Font)) { m_hFont = ::CreateFontIndirectW(&Font); }
@@ -527,8 +601,9 @@ bool C_SETTINGS_DIALOG::load_()
 	fill_combo(E_SETTINGS_CONTROL::TimeZone, { L"system", L"UTC", L"Asia/Seoul" },
 		text_setting("display/timezone", L"system"));
 
-	// 글꼴. 저장값이 비면 원본 QFontComboBox 처럼 응용 기본 글꼴이 현재 값이 되고, 설치되지 않은
-	// 이름은 목록 첫 항목을 보여 주되 값은 그대로 지닌다(실측).
+	// 글꼴. 저장값이 비면 원본 QFontComboBox 처럼 응용 기본 글꼴이 현재 값이 된다. 설치되지 않은 이름은
+	// 그 이름을 그대로 보이고, 손대지 않으면 그대로 저장한다. 원본은 대체 글꼴 행을 보이고 저장할 때
+	// 그 이름으로 덮어쓰지만 사용자의 값을 지키려고 다르게 둔다(의도한 차이).
 	const HWND hFamily = this->Control(E_SETTINGS_CONTROL::FontFamily);
 	m_FontFamilies = m_Ports.ListFontFamilies ? m_Ports.ListFontFamilies() : installed_families();
 	for (const auto& sFamily : m_FontFamilies)
@@ -549,10 +624,9 @@ bool C_SETTINGS_DIALOG::load_()
 		[&sFamily](const std::wstring& _sItem) { return(same_text(_sItem, sFamily)); });
 	const bool bInstalled = itFamily != m_FontFamilies.end();
 	m_sLoadedFamily = bInstalled ? *itFamily : sFamily;
-	if (!m_FontFamilies.empty())
+	if (bInstalled)
 	{
-		::SendMessageW(hFamily, CB_SETCURSEL,
-			bInstalled ? static_cast<WPARAM>(itFamily - m_FontFamilies.begin()) : 0, 0);
+		::SendMessageW(hFamily, CB_SETCURSEL, static_cast<WPARAM>(itFamily - m_FontFamilies.begin()), 0);
 	}
 	else { ::SetWindowTextW(hFamily, sFamily.c_str()); }
 	m_sInitialFamilyText = window_text(hFamily);
@@ -718,8 +792,13 @@ void C_SETTINGS_DIALOG::commit_(S_NUMERIC_FIELD& _Field)
 
 void C_SETTINGS_DIALOG::step_(S_NUMERIC_FIELD& _Field, int _nSteps)
 {
-	_Field.dValue = pynote::shell::BoundNumericValue(
-		_Field.dValue + _nSteps * _Field.Spec.dStep, _Field.Spec);
+	// 덜 친 글(범위 미달·빈 칸)에서 누르면 원본은 값을 되돌리기만 하고 옮기지 않는다(실측).
+	if (pynote::shell::ValidateNumericText(window_text(_Field.hEdit), _Field.Spec, nullptr) ==
+		pynote::shell::E_NUMERIC_INPUT::Acceptable)
+	{
+		_Field.dValue = pynote::shell::BoundNumericValue(
+			_Field.dValue + _nSteps * _Field.Spec.dStep, _Field.Spec);
+	}
 	this->commit_(_Field);
 	::SendMessageW(_Field.hEdit, EM_SETSEL, 0, -1);
 }
@@ -732,12 +811,140 @@ std::wstring C_SETTINGS_DIALOG::combo_text_(E_SETTINGS_CONTROL _eControl) const
 	const auto nIndex = ::SendMessageW(hCombo, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
 		reinterpret_cast<LPARAM>(sText.c_str()));
 	if (nIndex == CB_ERR) { return(sText); }
-	const auto nLength = ::SendMessageW(hCombo, CB_GETLBTEXTLEN, static_cast<WPARAM>(nIndex), 0);
-	if (nLength <= 0) { return(sText); }
-	std::wstring sItem(static_cast<std::size_t>(nLength) + 1, L'\0');
-	::SendMessageW(hCombo, CB_GETLBTEXT, static_cast<WPARAM>(nIndex), reinterpret_cast<LPARAM>(sItem.data()));
-	sItem.resize(static_cast<std::size_t>(nLength));
-	return(sItem);
+	const std::wstring sItem = combo_item(hCombo, nIndex);
+	return(sItem.empty() ? sText : sItem);
+}
+
+C_SETTINGS_DIALOG::S_COMBO_FIELD* C_SETTINGS_DIALOG::combo_(HWND _hEdit)
+{
+	for (auto& Combo : m_Combos) { if (Combo.hEdit == _hEdit) { return(&Combo); } }
+	return(nullptr);
+}
+
+bool C_SETTINGS_DIALOG::composing_(HWND _hEdit) const
+{
+	if (m_Ports.IsComposing) { return(m_Ports.IsComposing(_hEdit)); }
+	const HIMC hContext = ::ImmGetContext(_hEdit);
+	if (!hContext) { return(false); }
+	const bool bComposing = ::ImmGetCompositionStringW(hContext, GCS_COMPSTR, nullptr, 0) > 0;
+	::ImmReleaseContext(_hEdit, hContext);
+	return(bComposing);
+}
+
+// 원본 QComboBox 의 인라인 완성: 글 전체로 시작하는 첫 항목(대소문자 무시)을 찾아, 캐럿 앞은 친 글자를
+// 두고 뒤는 항목의 글자로 채운 뒤 그 뒷부분을 선택한다. 글자를 넣었을 때만 부른다 - Backspace·Delete·
+// 붙여넣기는 완성하지 않는다(실측).
+void C_SETTINGS_DIALOG::complete_(HWND _hEdit)
+{
+	S_COMBO_FIELD* pCombo = this->combo_(_hEdit);
+	if (!pCombo || m_bInImeMessage || this->composing_(_hEdit)) { return; }
+	DWORD nStart = 0;
+	DWORD nCaret = 0;
+	::SendMessageW(_hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&nStart), reinterpret_cast<LPARAM>(&nCaret));
+	// 이미 완성해 선택이 남아 있으면 다시 하지 않는다.
+	if (nStart != nCaret) { return; }
+	const std::wstring sText = window_text(_hEdit);
+	const LRESULT nIndex = sText.empty() ? CB_ERR : ::SendMessageW(pCombo->hCombo, CB_FINDSTRING,
+		static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(sText.c_str()));
+	pCombo->nCompletion = static_cast<int>(nIndex);
+	if (nIndex == CB_ERR) { return; }
+	const std::wstring sItem = combo_item(pCombo->hCombo, nIndex);
+	if (nCaret > sText.size() || nCaret > sItem.size()) { return; }
+	const std::wstring sDone = sText.substr(0, nCaret) + sItem.substr(nCaret);
+	::SetWindowTextW(_hEdit, sDone.c_str());
+	// 캐럿은 친 자리에 남기고 그 뒤를 선택한다.
+	::SendMessageW(_hEdit, EM_SETSEL, sDone.size(), nCaret);
+}
+
+// 선택이 글 끝까지 걸려 있고 완성 항목이 있으면 Enter 는 그 항목을 확정하는 데 쓰인다(실측).
+bool C_SETTINGS_DIALOG::completion_pending_(HWND _hEdit)
+{
+	const S_COMBO_FIELD* pCombo = this->combo_(_hEdit);
+	if (!pCombo || pCombo->nCompletion < 0 || ::SendMessageW(pCombo->hCombo, CB_GETDROPPEDSTATE, 0, 0))
+	{
+		return(false);
+	}
+	DWORD nStart = 0;
+	DWORD nEnd = 0;
+	::SendMessageW(_hEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&nStart), reinterpret_cast<LPARAM>(&nEnd));
+	return(nStart != nEnd && nEnd == static_cast<DWORD>(::GetWindowTextLengthW(_hEdit)));
+}
+
+bool C_SETTINGS_DIALOG::accept_completion_(HWND _hEdit)
+{
+	if (!this->completion_pending_(_hEdit)) { return(false); }
+	const S_COMBO_FIELD* pCombo = this->combo_(_hEdit);
+	const std::wstring sItem = combo_item(pCombo->hCombo, pCombo->nCompletion);
+	::SetWindowTextW(_hEdit, sItem.c_str());
+	::SendMessageW(_hEdit, EM_SETSEL, sItem.size(), sItem.size());
+	return(true);
+}
+
+// 원본 QDialog 는 수식키 없는 Esc·Enter 에만 닫히거나 저장한다. 단추에 초점이 있는 Enter 만 수식키와
+// 상관없이 그 단추를 누른다(실측).
+bool C_SETTINGS_DIALOG::swallows_key_(const MSG& _Message) const
+{
+	if (_Message.message != WM_KEYDOWN || (_Message.wParam != VK_ESCAPE && _Message.wParam != VK_RETURN))
+	{
+		return(false);
+	}
+	if (_Message.hwnd != m_hWnd && !::IsChild(m_hWnd, _Message.hwnd)) { return(false); }
+	if (!key_down(VK_SHIFT) && !key_down(VK_CONTROL) && !key_down(VK_MENU)) { return(false); }
+	if (_Message.wParam == VK_ESCAPE) { return(true); }
+	const HWND hFocus = ::GetFocus();
+	return(hFocus != this->Control(E_SETTINGS_CONTROL::Save) &&
+		hFocus != this->Control(E_SETTINGS_CONTROL::Cancel) &&
+		hFocus != this->Control(E_SETTINGS_CONTROL::BackupBrowse));
+}
+
+LRESULT CALLBACK C_SETTINGS_DIALOG::TextSubclass(HWND _hWnd, UINT _uMessage, WPARAM _wParam,
+	LPARAM _lParam, UINT_PTR _nSubclassId, DWORD_PTR _nReference)
+{
+	auto* pDialog = reinterpret_cast<C_SETTINGS_DIALOG*>(_nReference);
+	switch (_uMessage)
+	{
+	case WM_GETDLGCODE:
+	{
+		const auto* pMessage = reinterpret_cast<const MSG*>(_lParam);
+		if (pMessage && pMessage->message == WM_KEYDOWN && pMessage->wParam == VK_RETURN &&
+			pDialog->completion_pending_(_hWnd))
+		{
+			return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam) | DLGC_WANTMESSAGE);
+		}
+		break;
+	}
+	case WM_KEYDOWN:
+		if (_wParam == VK_RETURN && pDialog->accept_completion_(_hWnd)) { return(0); }
+		break;
+	case WM_CHAR:
+	{
+		// Ctrl+Backspace 의 0x7F 는 본문에 섞인다. Enter 는 경고음만 낸다.
+		if (_wParam == 0x7f || _wParam == L'\r') { return(0); }
+		const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
+		// 제어 문자(Backspace·붙여넣기 등)와 짝의 앞 절반은 완성하지 않는다.
+		if (_wParam >= 0x20 && !IS_HIGH_SURROGATE(_wParam)) { pDialog->complete_(_hWnd); }
+		return(nResult);
+	}
+	case WM_IME_COMPOSITION:
+	{
+		const bool bOuter = pDialog->m_bInImeMessage;
+		pDialog->m_bInImeMessage = true;
+		const LRESULT nResult = ::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam);
+		pDialog->m_bInImeMessage = bOuter;
+		// 확정 글자가 있으면 그 글자가 모두 들어온 뒤에 완성한다.
+		if (_lParam & GCS_RESULTSTR) { ::PostMessageW(_hWnd, WM_COMPLETE_TEXT, 0, 0); }
+		return(nResult);
+	}
+	case WM_COMPLETE_TEXT:
+		pDialog->complete_(_hWnd);
+		return(0);
+	case WM_NCDESTROY:
+		::RemoveWindowSubclass(_hWnd, &C_SETTINGS_DIALOG::TextSubclass, _nSubclassId);
+		break;
+	default:
+		break;
+	}
+	return(::DefSubclassProc(_hWnd, _uMessage, _wParam, _lParam));
 }
 
 std::wstring C_SETTINGS_DIALOG::font_family_() const
@@ -775,7 +982,9 @@ LRESULT CALLBACK C_SETTINGS_DIALOG::NumericSubclass(HWND _hWnd, UINT _uMessage, 
 	{
 		if (_uMessage == WM_KEYDOWN)
 		{
-			const int nSteps = _wParam == VK_UP ? 1 : _wParam == VK_DOWN ? -1 :
+			// Ctrl 은 화살표만 10배다. PageUp/PageDown 은 그대로 10단계다(실측).
+			const int nArrow = key_down(VK_CONTROL) ? 10 : 1;
+			const int nSteps = _wParam == VK_UP ? nArrow : _wParam == VK_DOWN ? -nArrow :
 				_wParam == VK_PRIOR ? 10 : _wParam == VK_NEXT ? -10 : 0;
 			if (nSteps != 0) { pDialog->step_(*pField, nSteps); return(0); }
 		}
@@ -834,9 +1043,21 @@ LRESULT C_SETTINGS_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARA
 			if (nCode == BN_CLICKED) { this->browse_(); }
 			return(0);
 		}
-		if (hControl == this->Control(E_SETTINGS_CONTROL::FontFamily))
+		for (const E_SETTINGS_CONTROL eCombo : { E_SETTINGS_CONTROL::TimeFormat, E_SETTINGS_CONTROL::TimeZone,
+			E_SETTINGS_CONTROL::FontFamily })
 		{
-			if (nCode == CBN_EDITCHANGE || nCode == CBN_SELCHANGE) { m_bFamilyTouched = true; }
+			if (hControl != this->Control(eCombo)) { continue; }
+			if (eCombo == E_SETTINGS_CONTROL::FontFamily &&
+				(nCode == CBN_EDITCHANGE || nCode == CBN_SELCHANGE))
+			{
+				m_bFamilyTouched = true;
+			}
+			// 원본 편집형 콤보는 초점을 떠날 때 대소문자만 다른 글을 항목 표기로 바꿔 보인다.
+			if (nCode == CBN_KILLFOCUS)
+			{
+				const std::wstring sText = this->combo_text_(eCombo);
+				if (sText != window_text(hControl)) { ::SetWindowTextW(hControl, sText.c_str()); }
+			}
 			return(0);
 		}
 		if (S_NUMERIC_FIELD* pField = this->field_(hControl))
@@ -854,7 +1075,9 @@ LRESULT C_SETTINGS_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARA
 		{
 			if (Field.hSpin == pHeader->hwndFrom)
 			{
-				this->step_(Field, reinterpret_cast<const NMUPDOWN*>(_lParam)->iDelta);
+				const int nDelta = reinterpret_cast<const NMUPDOWN*>(_lParam)->iDelta;
+				// 원본은 Ctrl 을 누른 채 단추를 눌러도 10단계다(실측).
+				this->step_(Field, key_down(VK_CONTROL) ? nDelta * 10 : nDelta);
 				return(TRUE);
 			}
 		}
@@ -904,6 +1127,8 @@ LRESULT C_SETTINGS_DIALOG::handle_message_(UINT _uMessage, WPARAM _wParam, LPARA
 		m_Labels.clear();
 		m_Suffixes.clear();
 		m_Fields.clear();
+		m_Combos.clear();
+		m_bInImeMessage = false;
 		if (m_hFont) { ::DeleteObject(m_hFont); m_hFont = nullptr; }
 		break;
 	default:

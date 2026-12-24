@@ -92,9 +92,7 @@ private:
 	HWND m_hResults{ nullptr };
 	HWND m_hLastFocus{ nullptr };
 	HFONT m_hFont{ nullptr };
-	POINT m_MoveStart{};
 	UINT m_nDpi{ USER_DEFAULT_SCREEN_DPI };
 	int m_nMatchContentWidth{ 0 };
 	bool m_bInImeMessage{ false };
-	bool m_bUserMoved{ false };
 };
