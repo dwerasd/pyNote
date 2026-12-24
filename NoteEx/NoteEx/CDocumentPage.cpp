@@ -1049,8 +1049,21 @@ struct C_DOCUMENT_PAGE::S_STATE
 			// 확정과 다음 조합이 함께 온 통지는 조합이 닫히는 확정에서 카드를 만든다.
 			if (Editor.IsComposing() && !bPaste) { return; }
 			if (domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(sText)) { return; }
-			const auto Captured = FirstInput->OnMeaningfulInsertion(sText,
-				bPaste ? domain::E_CAPTURE_OPERATION_SOURCE::Paste : domain::E_CAPTURE_OPERATION_SOURCE::Typing);
+			const auto eSource = bPaste ? domain::E_CAPTURE_OPERATION_SOURCE::Paste : domain::E_CAPTURE_OPERATION_SOURCE::Typing;
+			auto Captured = FirstInput->OnMeaningfulInsertion(sText, eSource);
+			// 원본 _connect_pending_card(card_editor.py:1085~1089): 연결을 기다리던 카드가 그사이 지워졌으면
+			// 잊고 같은 입력에서 새 카드를 만든다. 빈 편집면의 "이미 연결됨" 은 앞선 연결이 실패한 것이다.
+			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::AlreadyConnected && Captured.sConnectedCardId)
+			{
+				domain::S_CARD Waiting;
+				const auto eWaiting = pRepositories->GetCard(*Captured.sConnectedCardId, &Waiting);
+				if (eWaiting == storage::E_REPO_RESULT::NotFound ||
+					(eWaiting == storage::E_REPO_RESULT::Ok && Waiting.nDeletedAtUs))
+				{
+					FirstInput->ResetAfterAcceptedClose();
+					Captured = FirstInput->OnMeaningfulInsertion(sText, eSource);
+				}
+			}
 			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::CreationFailed) { return; }
 			// 원본 _card_created: 결속 대기는 연결보다 먼저 새 카드에 붙인다.
 			if (Captured.eEffect == app::E_FIRST_INPUT_EFFECT::ConnectCreatedCard && Captured.sConnectedCardId)
@@ -1083,6 +1096,14 @@ struct C_DOCUMENT_PAGE::S_STATE
 			if (bWasDirty != bDirty) { CardList.NotifyCardDirtyChanged(*sCurrentCardId); }
 		}
 		if (Updated.Session && Updated.Session->bDirty) { SavedAt.reset(); }
+		// 원본 _sync_session(card_editor.py:969~972): 확정본과 같아졌으면 저장할 것이 없다 - 카드 저장 실패
+		// 표시를 풀고, 아래 상태 자리와 창 상태 바를 함께 갱신한다.
+		if (bCardSaveFailed && Updated.Session && !Updated.Session->bDirty)
+		{
+			bCardSaveFailed = false;
+			this->file_state_changed_();
+			return;
+		}
 		this->refresh_footer_();
 	}
 
