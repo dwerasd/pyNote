@@ -269,6 +269,7 @@
     <ClInclude Include="..\platform\include\pynote\platform\win32_time_zone_resolver.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="targetver.h" />
+    <ClInclude Include="CSettingsDialog.h" />
     <ClInclude Include="CHistoryView.h" />
     <ClInclude Include="CThreadModalGuard.h" />
     <ClInclude Include="CImportDialog.h" />
@@ -290,6 +291,7 @@
     <ClCompile Include="..\platform\src\win32_import_support.cpp" />
     <ClCompile Include="..\platform\src\win32_single_instance.cpp" />
     <ClCompile Include="..\platform\src\win32_time_zone_resolver.cpp" />
+    <ClCompile Include="CSettingsDialog.cpp" />
     <ClCompile Include="CHistoryView.cpp" />
     <ClCompile Include="CImportDialog.cpp" />
   </ItemGroup>

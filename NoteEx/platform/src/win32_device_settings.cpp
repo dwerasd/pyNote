@@ -926,6 +926,30 @@ namespace pynote::platform
 		m_pState->Values[_sKey] = bool_value(_bValue);
 	}
 
+	bool C_WIN32_DEVICE_SETTINGS::SetString(const std::string& _sKey, const std::wstring& _sValue)
+	{
+		// narrow 가 빈 문자열을 돌려주면 짝 없는 대리쌍처럼 UTF-8 로 못 옮기는 값이다.
+		if (!is_valid_device_type(_sKey, E_VALUE_TYPE::String) ||
+			(!_sValue.empty() && narrow(_sValue).empty()))
+		{
+			m_pState->sLastError = std::string(reinterpret_cast<const char*>(u8"허용되지 않은 string 값: ")) + _sKey;
+			return(false);
+		}
+		m_pState->Values[_sKey] = string_value(_sValue);
+		return(true);
+	}
+
+	bool C_WIN32_DEVICE_SETTINGS::SetDouble(const std::string& _sKey, double _dValue)
+	{
+		if (!is_valid_device_type(_sKey, E_VALUE_TYPE::Double) || !std::isfinite(_dValue))
+		{
+			m_pState->sLastError = std::string(reinterpret_cast<const char*>(u8"허용되지 않은 double 값: ")) + _sKey;
+			return(false);
+		}
+		m_pState->Values[_sKey] = double_value(_dValue);
+		return(true);
+	}
+
 	const std::string& C_WIN32_DEVICE_SETTINGS::IniPath() const { return(m_pState->sIniPath); }
 	const std::string& C_WIN32_DEVICE_SETTINGS::LastError() const { return(m_pState->sLastError); }
 }

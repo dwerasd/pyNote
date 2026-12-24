@@ -63,6 +63,9 @@
     <ClInclude Include="CCardList.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="CSettingsDialog.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="CHistoryView.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -114,6 +117,9 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="CCardList.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="CSettingsDialog.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="CHistoryView.cpp">

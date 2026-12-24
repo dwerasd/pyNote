@@ -82,6 +82,9 @@
 	<ClInclude Include="..\NoteEx\CSearchDialog.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
+	<ClInclude Include="..\NoteEx\CSettingsDialog.h">
+	  <Filter>하네스</Filter>
+	</ClInclude>
 	<ClInclude Include="..\NoteEx\CApplication.h">
 	  <Filter>하네스</Filter>
 	</ClInclude>
@@ -361,6 +364,18 @@
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="harness\src\w3_file_open_launch_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="..\NoteEx\CSettingsDialog.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="unit\par2_settings_core_test.cpp">
+	  <Filter>단위 시험</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\par2_settings_dialog_test.cpp">
+	  <Filter>하네스</Filter>
+	</ClCompile>
+	<ClCompile Include="harness\src\par2_search_dialog_test.cpp">
 	  <Filter>하네스</Filter>
 	</ClCompile>
 	<ClCompile Include="..\NoteEx\CApplication.cpp">

@@ -116,6 +116,7 @@
     <ClInclude Include="include\pynote\core\storage\migrations\v0008_horizontal_split_reset.h" />
     <ClInclude Include="include\pynote\core\storage\migrations\v0009_preview_lines_default.h" />
     <ClInclude Include="include\pynote\core\storage\migrations\v0010_card_file_bindings.h" />
+    <ClInclude Include="include\pynote\core\storage\data_policy_store.h" />
     <ClInclude Include="include\pynote\core\application\import_controller.h" />
   </ItemGroup>
   <ItemGroup>
@@ -172,6 +173,7 @@
     <ClCompile Include="src\storage\migrations\v0008_horizontal_split_reset.cpp" />
     <ClCompile Include="src\storage\migrations\v0009_preview_lines_default.cpp" />
     <ClCompile Include="src\storage\migrations\v0010_card_file_bindings.cpp" />
+    <ClCompile Include="src\storage\data_policy_store.cpp" />
     <ClCompile Include="src\application\import_controller.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
