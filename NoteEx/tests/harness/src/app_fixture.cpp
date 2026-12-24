@@ -324,9 +324,10 @@ namespace pynote::harness
 			++nReloadAsks;
 			return(bReloadChanged);
 		};
-		Services.FilePrompts.AskCopyImport = [this](HWND, const std::wstring&)
+		Services.FilePrompts.AskCopyImport = [this](HWND _hOwner, const std::wstring&)
 		{
 			++nCopyAsks;
+			if (OnAskCopyImport) { OnAskCopyImport(_hOwner); }
 			return(bCopyImport);
 		};
 		return(Services);

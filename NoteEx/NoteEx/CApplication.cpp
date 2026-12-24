@@ -391,6 +391,8 @@ struct CApplication::S_STATE : CMessageFilter
 	// 마지막 창 닫기·앱 종료의 질문 동안 온 파일 경로다. 거절되면 연다.
 	std::vector<std::wstring> HeldPaths;
 	int nHoldDepth{ 0 };
+	// open_path 가 열기 도중인 깊이다(S_RETIRE_HOLD).
+	int nRetireHold{ 0 };
 	bool bSessionEnding{ false };
 	// 기동 복구의 처분(모든 창의 페이지가 함께 본다)과 복구를 고른 후보다.
 	C_DOCUMENT_PAGE::S_RECOVERY_STATE Recovery;
@@ -1096,66 +1098,98 @@ struct CApplication::S_STATE : CMessageFilter
 		if (Services.ShowMessage) { Services.ShowMessage(this->dialog_parent(), _sTitle, _sText, _nIcon); }
 	}
 
-	// 원본 _binding_owner_window + _window_for_request + _open_bound_card(app.py:686~700,
-	// ui/main_window.py:1243~1253) 다. 검색 결과 열기와 같은 경로를 탄다.
-	bool route_bound_card(const std::string& _sCardId)
+	// 원본 _binding_owner_window(app.py) - 결속 경로를 가진 카드의 문서를 이미 연 창이다.
+	std::optional<pynote::core::application::WINDOW_TOKEN> binding_owner_window(const std::string& _sPathKey)
 	{
+		pynote::core::domain::S_FILE_BINDING Binding;
 		pynote::core::domain::S_CARD Card;
-		if (Repositories->GetCard(_sCardId, &Card) != pynote::core::storage::E_REPO_RESULT::Ok)
+		if (Repositories->FindActiveBindingByPath(_sPathKey, &Binding) != pynote::core::storage::E_REPO_RESULT::Ok ||
+			Repositories->GetCard(Binding.sCardId, &Card) != pynote::core::storage::E_REPO_RESULT::Ok ||
+			!this->refresh_document_mapping())
+		{
+			return(std::nullopt);
+		}
+		const auto itOwner = DocumentWindows.find(Card.sDocumentId);
+		if (itOwner == DocumentWindows.end()) { return(std::nullopt); }
+		return(itOwner->second);
+	}
+
+	// open_path 가 상자를 띄운 동안 닫힌 창의 객체(와 마지막 창 뒤의 마무리)를 남겨 둔다. 상자는
+	// 메시지를 돌리므로 그 사이 창 닫기·종료가 오면 열기 도중의 객체가 해제될 수 있다.
+	struct S_RETIRE_HOLD
+	{
+		S_STATE& State;
+		explicit S_RETIRE_HOLD(S_STATE& _State) : State(_State) { ++State.nRetireHold; }
+		~S_RETIRE_HOLD()
+		{
+			if (--State.nRetireHold == 0 && !State.PendingRetirements.empty() && ::IsWindow(State.hDispatcher))
+			{
+				::PostMessageW(State.hDispatcher, WM_NOTEEX_RETIRE_WINDOWS, 0, 0);
+			}
+		}
+		S_RETIRE_HOLD(const S_RETIRE_HOLD&) = delete;
+		S_RETIRE_HOLD& operator=(const S_RETIRE_HOLD&) = delete;
+	};
+
+	// 원본 open_path(app.py:657~683) - 기동 인자·두 번째 실행이 넘긴 경로를 연다. 열기 자체는 창의
+	// OpenFilePath(원본 open_file_path)가 한다.
+	bool open_path(const std::wstring& _sPath)
+	{
+		if (!Repositories || _sPath.empty()) { return(false); }
+		std::string sResolved;
+		std::string sPathKey;
+		if (!pynote::platform::ResolveBindingPath(utf8(_sPath), &sResolved, &sPathKey)) { return(false); }
+		pynote::core::domain::S_FILE_BINDING Binding;
+		const auto eFound = Repositories->FindActiveBindingByPath(sPathKey, &Binding);
+		if (eFound != pynote::core::storage::E_REPO_RESULT::Ok &&
+			eFound != pynote::core::storage::E_REPO_RESULT::NotFound)
 		{
 			return(false);
 		}
-		if (Card.nDeletedAtUs) { return(false); }
-		if (!this->refresh_document_mapping()) { return(false); }
-		pynote::core::application::WINDOW_TOKEN Requesting = 0;
-		const auto itOwner = DocumentWindows.find(Card.sDocumentId);
-		if (itOwner != DocumentWindows.end()) { Requesting = itOwner->second; }
+		pynote::core::application::WINDOW_TOKEN Target = 0;
+		bool bCreatedHere = false;
+		if (eFound == pynote::core::storage::E_REPO_RESULT::NotFound)
+		{
+			// 부재 경로·디렉터리는 알리고 창을 만들지 않는다(원본 _report_path_open_failure).
+			std::error_code FileError;
+			if (!std::filesystem::is_regular_file(_sPath, FileError))
+			{
+				std::error_code DirectoryError;
+				const bool bDirectory = std::filesystem::is_directory(_sPath, DirectoryError);
+				this->show_message(L"파일 열기", std::filesystem::path(_sPath).filename().native() +
+					(bDirectory ? L": 디렉터리는 열 수 없습니다." : L": 파일을 찾을 수 없습니다."), MB_ICONWARNING);
+				return(false);
+			}
+			if (!this->create_new_window(std::nullopt, nullptr, &Target)) { return(false); }
+			bCreatedHere = true;
+		}
+		else if (const auto Owner = this->binding_owner_window(sPathKey)) { Target = *Owner; }
 		else
 		{
-			const auto Snapshot = Registry.Snapshot();
-			if (!Snapshot.empty()) { Requesting = Snapshot.back().Token; }
+			// 원본 _window_for_request - 마지막 창이고 없으면 새로 만든다.
+			for (const auto& Window : Registry.Snapshot())
+			{
+				const C_MAIN* pWindow = this->find_window(Window.Token);
+				if (pWindow && ::IsWindow(pWindow->m_hWnd)) { Target = Window.Token; }
+			}
+			if (Target == 0 && !this->create_new_window(std::nullopt, nullptr, &Target)) { return(false); }
 		}
-		// CEILING: 창이 0개면 원본은 create_window 로 요청 창을 만든다(app.py:700) - 포팅본은
-		// restore_windows 가 최소 1창을 보장한다는 전제에 기대 실패로 접는다(P2 감사 1-5).
-		if (Requesting == 0) { return(false); }
-		return(pOwner->OpenSearchResult(Requesting, Card.sDocumentId, _sCardId));
-	}
 
-	// 기동 인자·파이프 수신 경로의 결선이다. 판정은 CApplication.h 의 ResolveOpenPath 가 갖는다.
-	bool open_path(const std::wstring& _sPath)
-	{
-		if (!Repositories || !CardService) { return(false); }
-		pynote::core::application::WINDOW_TOKEN CreatedToken = 0;
-		S_OPEN_PATH_SHELL Shell;
-		Shell.ShowDialog = [this](const std::wstring& _sTitle, const std::wstring& _sText)
+		const S_RETIRE_HOLD Hold(*this);
+		C_MAIN* pTarget = this->find_window(Target);
+		if (!pTarget) { return(false); }
+		if (!pTarget->OpenFilePath(_sPath))
 		{
-			this->show_message(_sTitle, _sText, MB_ICONWARNING);
-		};
-		Shell.RouteBoundCard = [this](const std::string& _sCardId)
-		{
-			return(this->route_bound_card(_sCardId));
-		};
-		Shell.CreateWindowForFile = [this, &CreatedToken](std::string* _psDocumentId)
-		{
-			return(this->create_new_window(std::nullopt, _psDocumentId, &CreatedToken));
-		};
-		Shell.RevealAndActivate = [this, &CreatedToken](const std::string& _sCardId)
-		{
-			C_MAIN* pWindow = this->find_window(CreatedToken);
-			// 창이 선 뒤에 만든 카드라 목록을 다시 읽어야 행이 생긴다(원본 add_cards 자리).
-			if (!pWindow || !pWindow->DocumentPage().Refresh()) { return(false); }
-			return(pWindow->OpenCard(_sCardId) && this->activate_window(CreatedToken));
-		};
-		Shell.Now = []() { return(now_us()); };
-		const bool bOpened = ResolveOpenPath(
-			_sPath, *Repositories, *CardService, ParagraphParser, BindingFileSystem, Shell);
-		// 원본 open_path(app.py:663~667) - 열기에 실패하면 이 요청이 만든 창을 회수한다. 마지막
-		// 창이면 종료 절차로 들어가므로 남긴다.
-		if (!bOpened && CreatedToken != 0 && Registry.Snapshot().size() > 1)
-		{
-			pOwner->RequestCloseWindow(CreatedToken);
+			// 이 요청이 만든 창은 회수한다. 마지막 창이면 종료 절차로 들어가므로 남긴다.
+			if (bCreatedHere && ::IsWindow(pTarget->m_hWnd) && this->live_window_count() > 1)
+			{
+				pOwner->RequestCloseWindow(Target);
+			}
+			return(false);
 		}
-		return(bOpened);
+		// 결속 카드 라우팅이 소유 창을 옮길 수 있어 열기 뒤에 다시 조회한다. 활성화가 창들의
+		// 초안 보호를 함께 한다.
+		return(this->activate_window(this->binding_owner_window(sPathKey).value_or(Target)));
 	}
 
 	// 원본 _prepare_window_for_input(app.py:860~) - 열 수 있는 문서가 없으면 만든다.
@@ -1302,6 +1336,8 @@ struct CApplication::S_STATE : CMessageFilter
 
 	void retire_pending()
 	{
+		// 붙잡는 동안은 미룬다. 마지막 S_RETIRE_HOLD 가 다시 싣는다.
+		if (nRetireHold > 0) { return; }
 		const auto Pending = std::exchange(PendingRetirements, {});
 		for (const auto Token : Pending)
 		{

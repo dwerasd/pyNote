@@ -491,8 +491,8 @@ TEST_CASE("PLAN-W3-9002 the first run opens each path in a new window and activa
 }
 
 // 대응 원본: tests/ui/test_file_open_launch.py::test_rejected_file_argument_reclaims_the_window_it_created
-// 첫 갈래의 이진 파일은 창을 만들기 전에 거부되므로 회수를 보지 않는다(안내가 비어 있지 않은지만
-// 본다). 만든 창을 회수하는 것은 둘째 갈래가 본다.
+// 첫 갈래는 사본 가져오기를 물린 이진 파일이고 둘째는 창을 만든 뒤의 실패다. 둘 다 만든 창을
+// 회수한다.
 TEST_CASE("PLAN-W3-9004 a rejected file argument reclaims the window it created", "[W3-app][PLAN-W3-9004]")
 {
 	C_APP_FIXTURE Fixture;
@@ -504,7 +504,8 @@ TEST_CASE("PLAN-W3-9004 a rejected file argument reclaims the window it created"
 		const auto Binary = touch(Fixture.Root() / L"그림.png",
 			std::string("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16));
 		CHECK_FALSE(Fixture.App().OpenPath(Binary.native()));
-		CHECK_FALSE(Fixture.Messages.empty());
+		CHECK(Fixture.nCopyAsks == 1);
+		CHECK(Fixture.Messages.empty());
 	}
 	SECTION("a failure after the window was created")
 	{

@@ -163,6 +163,8 @@ namespace pynote::harness
 		int nExternalAsks{ 0 };
 		int nReloadAsks{ 0 };
 		int nCopyAsks{ 0 };
+		// 사본 가져오기 질문이 뜬 자리에서 상자의 소유 창(편집면)을 받는다(답하기 전).
+		std::function<void(HWND)> OnAskCopyImport;
 
 	private:
 		S_APPLICATION_SERVICES services_();
