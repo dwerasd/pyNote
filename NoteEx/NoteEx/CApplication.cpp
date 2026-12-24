@@ -753,7 +753,17 @@ struct CApplication::S_STATE : CMessageFilter
 			_Token,
 			[this, _Token]() {
 				const auto it = Windows.find(_Token);
-				return(it != Windows.end() && it->second->Protect());
+				if (it == Windows.end()) { return(false); }
+				if (it->second->Protect()) { return(true); }
+				// 원본 protect_open_pages. 조합 중이라 거부된 것이면 상자가 초점을 가져가며 조합이
+				// 끝나므로 다음 닫기는 통과한다.
+				if (Services.ShowMessage)
+				{
+					Services.ShowMessage(it->second->m_hWnd, L"초안 보호 실패",
+						L"종료 전 recovery draft를 보호하지 못했습니다. 편집 내용을 확인한 뒤 다시 시도하세요.",
+						MB_ICONERROR);
+				}
+				return(false);
 			},
 			[this, _Token]() {
 				const auto it = Windows.find(_Token);

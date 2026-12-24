@@ -111,7 +111,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_app_smoke.py::test_app_context_entrypoint_creates_pre_migration_backup
-TEST_CASE("PLAN-W1-0024application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024]")
+TEST_CASE("PLAN-W1-0024 application start takes one pre-migration backup into the configured folder", "[W3-app][PLAN-W1-0024]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Backups = Fixture.Root() / L"migration-backups";
@@ -136,7 +136,7 @@ TEST_CASE("PLAN-W1-0024application start takes one pre-migration backup into the
 }
 
 // 대응 원본: tests/ui/test_app_smoke.py::test_periodic_backup_checks_integrity_first_and_reports_failure
-TEST_CASE("PLAN-W1-0025automatic maintenance checks integrity before backup and reports the failure", "[W3-app][PLAN-W1-0025]")
+TEST_CASE("PLAN-W1-0025 automatic maintenance checks integrity before backup and reports the failure", "[W3-app][PLAN-W1-0025]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Backups = Fixture.Locations().Database.parent_path() / L"backups";
@@ -187,7 +187,7 @@ TEST_CASE("PLAN-W1-0025automatic maintenance checks integrity before backup and 
 // 대응 원본: tests/ui/test_app_smoke.py::test_root_launcher_starts_in_offscreen_smoke_mode
 // 원본은 런처를 프로세스로 띄워 종료 코드를 본다. 여기는 시험 프로세스 안의 앱 객체라
 // NoteEx.exe 의 종료 코드·wWinMain·명령줄 해석은 보지 않는다.
-TEST_CASE("PLAN-W3-0001the application starts runs its message loop and exits with code zero", "[W3-app][PLAN-W3-0001]")
+TEST_CASE("PLAN-W3-0001 the application starts runs its message loop and exits with code zero", "[W3-app][PLAN-W3-0001]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -202,7 +202,7 @@ TEST_CASE("PLAN-W3-0001the application starts runs its message loop and exits wi
 }
 
 // 대응 원본: tests/ui/test_app_smoke.py::test_application_quit_is_cancelled_before_about_to_quit_for_dirty_window
-TEST_CASE("PLAN-W3-0006application quit is cancelled while a dirty window cannot be saved", "[W3-app][PLAN-W3-0006]")
+TEST_CASE("PLAN-W3-0006 application quit is cancelled while a dirty window cannot be saved", "[W3-app][PLAN-W3-0006]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sSecondDocument = Fixture.CreateDocument(u8"둘째 문서"_s, 1);
@@ -218,15 +218,19 @@ TEST_CASE("PLAN-W3-0006application quit is cancelled while a dirty window cannot
 	REQUIRE(*Second.DocumentId() == sSecondDocument);
 	REQUIRE(First.OpenCard(sFirstCard));
 	Fixture.Type(First, L"앱 종료 직전 미저장 본문");
-	REQUIRE(Second.OpenCard(sSecondCard));
-	Fixture.Type(Second, L"둘째 창 미저장 본문");
 	REQUIRE(Fixture.Drafts(sFirstDocument).empty());
-	REQUIRE(Fixture.Drafts(sSecondDocument).empty());
+	const auto edit_second = [&]()
+	{
+		REQUIRE(Second.OpenCard(sSecondCard));
+		Fixture.Type(Second, L"둘째 창 미저장 본문");
+		REQUIRE(Fixture.Drafts(sSecondDocument).empty());
+	};
 	Fixture.Execute(
 		u8"CREATE TRIGGER deny_save BEFORE UPDATE OF body ON cards BEGIN SELECT RAISE(ABORT, 'deny'); END"_s);
 
 	SECTION("keep editing")
 	{
+		edit_second();
 		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel;
 		command(Second, IDM_EXIT);
 
@@ -248,8 +252,18 @@ TEST_CASE("PLAN-W3-0006application quit is cancelled while a dirty window cannot
 	{
 		Fixture.Execute(u8"CREATE TRIGGER deny_draft BEFORE INSERT ON drafts WHEN NEW.document_id = '"_s +
 			sFirstDocument + u8"' BEGIN SELECT RAISE(ABORT, 'deny'); END"_s);
+		// 둘째 창으로 옮길 때 도는 첫 창의 조용한 보호도 이 실패를 만난다.
+		edit_second();
+		REQUIRE(Fixture.Messages.empty());
 		command(Second, IDM_EXIT);
 		CHECK(Fixture.nLeaveAsks == 0);
+		// 보호에 실패한 창 하나만 원본 문구로 알린다(protect_open_pages).
+		REQUIRE(Fixture.Messages.size() == 1);
+		CHECK(Fixture.Messages[0].hParent == First.m_hWnd);
+		CHECK(Fixture.Messages[0].sTitle == L"초안 보호 실패");
+		CHECK(Fixture.Messages[0].sText ==
+			L"종료 전 recovery draft를 보호하지 못했습니다. 편집 내용을 확인한 뒤 다시 시도하세요.");
+		CHECK(Fixture.Messages[0].nIcon == MB_ICONERROR);
 		CHECK_FALSE(pump_until_quit());
 		CHECK(Fixture.WindowCount() == 2);
 		CHECK(Fixture.Drafts(sFirstDocument).empty());
@@ -259,7 +273,7 @@ TEST_CASE("PLAN-W3-0006application quit is cancelled while a dirty window cannot
 }
 
 // 대응 원본: tests/ui/test_app_smoke.py::test_application_quit_auto_saves_dirty_window_and_requests_qt_quit
-TEST_CASE("PLAN-W3-0007application quit saves a dirty window without asking and then quits", "[W3-app][PLAN-W3-0007]")
+TEST_CASE("PLAN-W3-0007 application quit saves a dirty window without asking and then quits", "[W3-app][PLAN-W3-0007]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"자동저장 종료 문서"_s, 1);
@@ -286,7 +300,7 @@ TEST_CASE("PLAN-W3-0007application quit saves a dirty window without asking and 
 }
 
 // 대응 원본: tests/ui/test_card_multi_selection.py::test_new_window_starts_from_the_persisted_option
-TEST_CASE("PLAN-W3-0011a new window starts from the persisted multi selection option", "[W3-app][PLAN-W3-0011]")
+TEST_CASE("PLAN-W3-0011 a new window starts from the persisted multi selection option", "[W3-app][PLAN-W3-0011]")
 {
 	C_APP_FIXTURE Fixture;
 	SECTION("enabled")
@@ -309,7 +323,7 @@ TEST_CASE("PLAN-W3-0011a new window starts from the persisted multi selection op
 }
 
 // 대응 원본: tests/ui/test_card_multi_selection.py::test_the_option_survives_a_fresh_settings_instance
-TEST_CASE("PLAN-W3-0014the multi selection option survives a fresh settings instance", "[W3-app][PLAN-W3-0014]")
+TEST_CASE("PLAN-W3-0014 the multi selection option survives a fresh settings instance", "[W3-app][PLAN-W3-0014]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -332,7 +346,7 @@ TEST_CASE("PLAN-W3-0014the multi selection option survives a fresh settings inst
 }
 
 // 대응 원본: tests/ui/test_editor_split_and_last_tab.py::test_switching_document_replaces_page_and_keeps_window_open
-TEST_CASE("PLAN-W3-0021switching the document replaces the page and keeps the window open", "[W3-app][PLAN-W3-0021]")
+TEST_CASE("PLAN-W3-0021 switching the document replaces the page and keeps the window open", "[W3-app][PLAN-W3-0021]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sSecond = Fixture.CreateDocument(u8"둘째 문서"_s, 1);
@@ -418,7 +432,7 @@ TEST_CASE("PLAN-W3-0046 a purge refills the window and refreshes its status bar 
 }
 
 // 대응 원본: tests/ui/test_file_open_launch.py::test_bound_path_routes_to_the_owning_window_across_windows
-TEST_CASE("PLAN-W3-9001a bound path routes to the owning window across windows", "[W3-app][PLAN-W3-9001]")
+TEST_CASE("PLAN-W3-9001 a bound path routes to the owning window across windows", "[W3-app][PLAN-W3-9001]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();
@@ -455,7 +469,7 @@ TEST_CASE("PLAN-W3-9001a bound path routes to the owning window across windows",
 }
 
 // 대응 원본: tests/ui/test_file_open_launch.py::test_first_run_opens_each_path_in_a_new_window_and_activates_the_last
-TEST_CASE("PLAN-W3-9002the first run opens each path in a new window and activates the last", "[W3-app][PLAN-W3-9002]")
+TEST_CASE("PLAN-W3-9002 the first run opens each path in a new window and activates the last", "[W3-app][PLAN-W3-9002]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto First = touch(Fixture.Root() / L"첫.txt", u8"첫 본문\n"_s);
@@ -479,7 +493,7 @@ TEST_CASE("PLAN-W3-9002the first run opens each path in a new window and activat
 // 대응 원본: tests/ui/test_file_open_launch.py::test_rejected_file_argument_reclaims_the_window_it_created
 // 첫 갈래의 이진 파일은 창을 만들기 전에 거부되므로 회수를 보지 않는다(안내가 비어 있지 않은지만
 // 본다). 만든 창을 회수하는 것은 둘째 갈래가 본다.
-TEST_CASE("PLAN-W3-9004a rejected file argument reclaims the window it created", "[W3-app][PLAN-W3-9004]")
+TEST_CASE("PLAN-W3-9004 a rejected file argument reclaims the window it created", "[W3-app][PLAN-W3-9004]")
 {
 	C_APP_FIXTURE Fixture;
 	Fixture.Start();

@@ -114,6 +114,7 @@ namespace
 	using R = application::E_DOCUMENT_RESULT;
 }
 
+// 대응 원본: 없음. 원본 _rename_document 의 분기를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("문서 이름 변경은 파이썬 공백을 걷고 빈 제목과 없는 문서를 저장 전에 거절한다", "[store][document-navigator]")
 {
 	C_FIXTURE Fixture("navi_rename");
@@ -141,6 +142,7 @@ TEST_CASE("문서 이름 변경은 파이썬 공백을 걷고 빈 제목과 없�
 	REQUIRE(Out.nArchivedAtUs == std::optional<std::int64_t>{ 30 });
 }
 
+// 대응 원본: 없음. 원본의 상태 전이를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("보관과 휴지통 이동은 한 시각을 두 필드에 쓰고 복구와 보관 해제는 제 필드만 비운다", "[store][document-navigator]")
 {
 	C_FIXTURE Fixture("navi_state");
@@ -181,6 +183,7 @@ TEST_CASE("보관과 휴지통 이동은 한 시각을 두 필드에 쓰고 복�
 	REQUIRE(Fixture.m_nClockCalls == 4);
 }
 
+// 대응 원본: 없음. 원본의 목록 질의를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("문서 요약은 보기별로 거르고 갱신 생성 ID 순으로 정렬하며 삭제 카드를 빼고 코드포인트를 센다", "[store][document-navigator]")
 {
 	C_FIXTURE Fixture("navi_list");
@@ -206,6 +209,7 @@ TEST_CASE("문서 요약은 보기별로 거르고 갱신 생성 ID 순으로 �
 	REQUIRE(Summaries[0].nCharacterCount == 11);
 }
 
+// 대응 원본: 없음. 원본의 제목 거르기를 서비스 경계에서 본다. pytest node ID 는 존재하지 않는다.
 TEST_CASE("문서 제목 검색은 앞뒤 공백을 걷은 casefold 부분 일치이고 카드 본문은 보지 않는다", "[store][document-navigator]")
 {
 	C_FIXTURE Fixture("navi_query");

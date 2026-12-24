@@ -257,6 +257,34 @@ TEST_CASE("W5 app card list command is refused while composing",
 	Fixture.RequirePreeditHeld(Base);
 }
 
+// 대응 원본 없음. 창 닫기와 앱 종료의 조합 거부 - 원본 protect_open_pages 의 상자로 알리고 조합이
+// 끝난 뒤의 닫기는 통과한다.
+TEST_CASE("W5 app close and quit while composing report the refusal and succeed afterwards",
+	"[W5-ime-leave][WTL-CAP-TI-004]")
+{
+	C_COMMAND_WINDOW Fixture;
+	const S_PREEDIT_BASE Base = Fixture.StartCleanPreedit();
+	const HWND hWindow = Fixture.Window().m_hWnd;
+	const bool bQuit = GENERATE(false, true);
+	CAPTURE(bQuit);
+	const auto request = [&]()
+	{
+		if (bQuit) { send_message(hWindow, WM_COMMAND, MAKEWPARAM(IDM_EXIT, 0), 0); }
+		else { send_message(hWindow, WM_CLOSE, 0, 0); }
+	};
+	request();
+	C_APP_FIXTURE::Pump();
+	REQUIRE(::IsWindow(hWindow));
+	REQUIRE(Fixture.App.Messages.size() == 1);
+	REQUIRE(Fixture.App.Messages[0].hParent == hWindow);
+	REQUIRE(Fixture.App.Messages[0].sTitle == L"초안 보호 실패");
+	Fixture.App.Messages.clear();
+	Fixture.RequirePreeditHeld(Base);
+	request();
+	REQUIRE_FALSE(::IsWindow(hWindow));
+	REQUIRE(Fixture.App.Messages.empty());
+}
+
 // 대응 원본 없음. _focus_card_list 의 이력 화면 갈래 - 닫지 않고 카드 화면의 목록으로만 돌아온다.
 TEST_CASE("W5 app commands in the history view return to the cards without closing",
 	"[W5-gesture][WTL-CAP-FI-097]")

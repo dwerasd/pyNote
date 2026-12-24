@@ -232,7 +232,7 @@ namespace
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_create_window_protects_live_windows_before_creation
-TEST_CASE("PLAN-W6-0080creating a window protects the live windows first", "[W6-app][PLAN-W6-0080]")
+TEST_CASE("PLAN-W6-0080 creating a window protects the live windows first", "[W6-app][PLAN-W6-0080]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 1);
@@ -258,21 +258,21 @@ TEST_CASE("PLAN-W6-0080creating a window protects the live windows first", "[W6-
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_document]
-TEST_CASE("PLAN-W6-0081opening an owned document protects every live window before activation", "[W6-app][PLAN-W6-0081]")
+TEST_CASE("PLAN-W6-0081 opening an owned document protects every live window before activation", "[W6-app][PLAN-W6-0081]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenDocument(_Fixture.Window(1).Token(), _sDocumentId)); });
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_document_in_new_window]
-TEST_CASE("PLAN-W6-0082opening an owned document in a new window protects every live window before activation", "[W6-app][PLAN-W6-0082]")
+TEST_CASE("PLAN-W6-0082 opening an owned document in a new window protects every live window before activation", "[W6-app][PLAN-W6-0082]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenDocumentInNewWindow(_sDocumentId)); });
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_paths_protect_all_live_windows[open_search_result]
-TEST_CASE("PLAN-W6-0083opening a search result protects every live window before activation", "[W6-app][PLAN-W6-0083]")
+TEST_CASE("PLAN-W6-0083 opening a search result protects every live window before activation", "[W6-app][PLAN-W6-0083]")
 {
 	check_activation_protects([](C_APP_FIXTURE& _Fixture, const std::string& _sDocumentId)
 		{ return(_Fixture.App().OpenSearchResult(_Fixture.Window(0).Token(), _sDocumentId, std::nullopt)); });
@@ -281,14 +281,15 @@ TEST_CASE("PLAN-W6-0083opening a search result protects every live window before
 // 대응 원본: tests/ui/test_multiwindow.py::test_create_window_continues_when_quiet_protection_raises
 // 원본은 보호가 예외를 던진다. 여기는 초안 쓰기를 실패시켜 보호가 거짓을 돌려주게 한다 - 보호 중
 // 예외를 낼 대역 자리가 없어 protect_windows_quietly 의 catch 갈래는 들어가지 않는다.
-TEST_CASE("PLAN-W6-0084a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084]")
+TEST_CASE("PLAN-W6-0084 a failed quiet protection never blocks a new window", "[W6-app][PLAN-W6-0084]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
 	make_dirty(Fixture, Fixture.Window(0), Seeds[0]);
+	// 둘째 창으로 옮기면 첫 창이 비활성화되며 초안을 쓴다 - 그 쓰기부터 실패시킨다.
+	deny_draft_write(Fixture, Seeds[0].sDocumentId);
 	make_dirty(Fixture, Fixture.Window(1), Seeds[1]);
 	const std::size_t nRevisions = Fixture.RevisionCount(Seeds[0].sCardId);
-	deny_draft_write(Fixture, Seeds[0].sDocumentId);
 
 	REQUIRE(Fixture.App().CreateMainWindow());
 
@@ -303,7 +304,7 @@ TEST_CASE("PLAN-W6-0084a failed quiet protection never blocks a new window", "[W
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_existing_window_activation_continues_when_page_protection_raises
 // PLAN-W6-0084 와 같이 예외가 아니라 실패한 쓰기로 본다.
-TEST_CASE("PLAN-W6-0085a failed quiet protection never blocks activating the owner window", "[W6-app][PLAN-W6-0085]")
+TEST_CASE("PLAN-W6-0085 a failed quiet protection never blocks activating the owner window", "[W6-app][PLAN-W6-0085]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 2);
@@ -465,7 +466,7 @@ TEST_CASE("PLAN-W6-0095 purging a document open elsewhere saves the owner before
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_new_document_action_opens_created_document_in_new_window
-TEST_CASE("PLAN-W7-0050the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050]")
+TEST_CASE("PLAN-W7-0050 the new document command opens the created document in a new window", "[W7-app][PLAN-W7-0050]")
 {
 	C_APP_FIXTURE Fixture;
 	const auto Seeds = start_windows(Fixture, 1);
@@ -530,7 +531,7 @@ TEST_CASE("PLAN-W7-0052 a search result opens its card in the window that owns t
 }
 
 // 대응 원본: tests/ui/test_multiwindow.py::test_general_active_document_refresh_resets_selection_without_tracking_created_card
-TEST_CASE("PLAN-W7-0075a general refresh clears the selection and does not follow the created card", "[W7-app][PLAN-W7-0075]")
+TEST_CASE("PLAN-W7-0075 a general refresh clears the selection and does not follow the created card", "[W7-app][PLAN-W7-0075]")
 {
 	C_APP_FIXTURE Fixture;
 	const std::string sDocument = Fixture.CreateDocument(u8"일반 refresh"_s, 1);
