@@ -211,10 +211,12 @@ namespace
 	class C_EDITOR_DROP_TARGET final : public IDropTarget
 	{
 	public:
-		explicit C_EDITOR_DROP_TARGET(S_EDITOR_DROP_HOST _Host) : m_Host(std::move(_Host)) {}
+		explicit C_EDITOR_DROP_TARGET(S_EDITOR_DROP_HOST _Host)
+			: m_Host(std::move(_Host)), m_pHelper(m_Host.pHelper) {}
 
-		void Detach() noexcept { m_Host = {}; m_Data = {}; m_bDetached = true; }
+		void Detach() noexcept { m_Host = {}; m_Data = {}; m_pHelper.Release(); m_bDetached = true; }
 		bool Attached() const noexcept { return(!m_bDetached); }
+		bool HasHelper() const noexcept { return(m_pHelper != nullptr); }
 
 		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID _Riid, void** _ppObject) override
 		{
@@ -238,18 +240,30 @@ namespace
 			if (!_pEffect) { return(E_POINTER); }
 			m_Data = ReadEditorDropData(_pData);
 			*_pEffect = m_Host.Over ? m_Host.Over(m_Data, _nKeyState, _Point, *_pEffect) : DROPEFFECT_NONE;
+			// 끌기 그림은 셸 도우미가 그린다 - 실패해도 끌어 놓기 자체는 그대로다.
+			if (m_pHelper)
+			{
+				POINT Screen{ _Point.x, _Point.y };
+				m_pHelper->DragEnter(m_Host.hWindow, _pData, &Screen, *_pEffect);
+			}
 			return(S_OK);
 		}
 		HRESULT STDMETHODCALLTYPE DragOver(DWORD _nKeyState, POINTL _Point, DWORD* _pEffect) override
 		{
 			if (!_pEffect) { return(E_POINTER); }
 			*_pEffect = m_Host.Over ? m_Host.Over(m_Data, _nKeyState, _Point, *_pEffect) : DROPEFFECT_NONE;
+			if (m_pHelper)
+			{
+				POINT Screen{ _Point.x, _Point.y };
+				m_pHelper->DragOver(&Screen, *_pEffect);
+			}
 			return(S_OK);
 		}
 		HRESULT STDMETHODCALLTYPE DragLeave() override
 		{
 			m_Data = {};
 			if (m_Host.Leave) { m_Host.Leave(); }
+			if (m_pHelper) { m_pHelper->DragLeave(); }
 			return(S_OK);
 		}
 		HRESULT STDMETHODCALLTYPE Drop(IDataObject* _pData, DWORD _nKeyState, POINTL _Point,
@@ -258,6 +272,12 @@ namespace
 			if (!_pEffect) { return(E_POINTER); }
 			const S_EDITOR_DROP_DATA Data = ReadEditorDropData(_pData);
 			m_Data = {};
+			// 처리(대화상자 가능) 전에 끌기 그림부터 거둔다.
+			if (m_pHelper)
+			{
+				POINT Screen{ _Point.x, _Point.y };
+				m_pHelper->Drop(_pData, &Screen, EditorDropEffect(Data, _nKeyState, *_pEffect));
+			}
 			// 처리 중(오류 대화상자 등)에 컨트롤이 사라질 수 있다 - 함수와 자신을 붙들고 부른다.
 			const auto Handle = m_Host.Drop;
 			this->AddRef();
@@ -269,11 +289,14 @@ namespace
 	private:
 		S_EDITOR_DROP_HOST m_Host;
 		S_EDITOR_DROP_DATA m_Data;
+		CComPtr<IDropTargetHelper> m_pHelper;
 		bool m_bDetached{ false };
 		ULONG m_nReference{ 1 };
 	};
 
-	// 내부 끌기의 데이터 개체다. 원본 createMimeDataFromSelection 처럼 평문만 싣는다.
+	// 내부 끌기의 데이터 개체다. 원본 createMimeDataFromSelection 은 평문 말고도 text/html·
+	// text/markdown·ODT 를 싣는다.
+	// CEILING: 평문만 싣는다 - 서식을 받는 프로그램에는 서식 없는 글이 간다. 상향 경로 = CF_HTML 추가.
 	class C_EDITOR_DATA_OBJECT final : public IDataObject, public I_EDITOR_DRAG_SOURCE
 	{
 	public:
@@ -480,6 +503,11 @@ bool IsEditorDropTargetAttached(IDropTarget* _pTarget) noexcept
 	return(_pTarget && static_cast<C_EDITOR_DROP_TARGET*>(_pTarget)->Attached());
 }
 
+bool EditorDropTargetHasHelper(IDropTarget* _pTarget) noexcept
+{
+	return(_pTarget && static_cast<C_EDITOR_DROP_TARGET*>(_pTarget)->HasHelper());
+}
+
 // ---- C_TEXT_EDITOR 의 끌어 놓기 ----
 
 void C_TEXT_EDITOR::SetFilesDroppedHandler(FilesDroppedHandler _Handler)
@@ -515,6 +543,14 @@ void C_TEXT_EDITOR::create_drop_target_()
 	Host.Leave = [this]() { this->drag_leave_(); };
 	Host.Drop = [this](const S_EDITOR_DROP_DATA& _Data, DWORD _nKeyState, POINTL _Point, DWORD _nAllowed)
 		{ return(this->drop_(_Data, _nKeyState, _Point, _nAllowed)); };
+	// 탐색기 끌기 그림을 유지하는 도우미다. 만들지 못하면(COM 미초기화 등) 없이 진행한다.
+	CComPtr<IDropTargetHelper> pHelper;
+	if (FAILED(pHelper.CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER)))
+	{
+		pHelper.Release();
+	}
+	Host.pHelper = pHelper;
+	Host.hWindow = this->m_hWnd;
 	m_pDropTarget.Attach(CreateEditorDropTarget(std::move(Host)));
 	// OLE 아파트가 없는 프로세스에서는 실패한다 - 컨트롤의 나머지는 그대로 돈다(카드 목록과 같다).
 	m_bDropRegistered = SUCCEEDED(::RegisterDragDrop(this->m_hWnd, m_pDropTarget));

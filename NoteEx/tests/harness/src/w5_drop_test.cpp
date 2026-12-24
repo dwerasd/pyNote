@@ -7,6 +7,7 @@
 #include "CCardList.h"
 #include "CDocumentPage.h"
 #include "Resource.h"
+#include "pynote/harness/app_fixture.h"
 #include "pynote/harness/win32_harness.h"
 
 #include <commctrl.h>
@@ -225,6 +226,60 @@ namespace
 		pData.Attach(new C_DATA(std::move(_Blobs)));
 		return(pData);
 	}
+
+	// ---- 끌기 그림 도우미 대역(스택 객체, 참조 수만 센다) ----
+	class C_FAKE_HELPER final : public IDropTargetHelper
+	{
+	public:
+		explicit C_FAKE_HELPER(std::vector<std::string>& _Log) : m_Log(_Log) {}
+
+		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID _Riid, void** _ppObject) override
+		{
+			if (!_ppObject) { return(E_POINTER); }
+			*_ppObject = nullptr;
+			if (_Riid != IID_IUnknown && _Riid != IID_IDropTargetHelper) { return(E_NOINTERFACE); }
+			*_ppObject = static_cast<IDropTargetHelper*>(this);
+			this->AddRef();
+			return(S_OK);
+		}
+		ULONG STDMETHODCALLTYPE AddRef() override { return(++nReference); }
+		ULONG STDMETHODCALLTYPE Release() override { return(--nReference); }
+		HRESULT STDMETHODCALLTYPE DragEnter(HWND _hWnd, IDataObject* _pData, POINT* _pPoint,
+			DWORD _nEffect) override
+		{
+			hEntered = _hWnd;
+			pEntered = _pData;
+			this->log_("enter", _pPoint, _nEffect);
+			return(S_OK);
+		}
+		HRESULT STDMETHODCALLTYPE DragLeave() override { m_Log.push_back("leave"); return(S_OK); }
+		HRESULT STDMETHODCALLTYPE DragOver(POINT* _pPoint, DWORD _nEffect) override
+		{
+			this->log_("over", _pPoint, _nEffect);
+			return(S_OK);
+		}
+		HRESULT STDMETHODCALLTYPE Drop(IDataObject* _pData, POINT* _pPoint, DWORD _nEffect) override
+		{
+			pDropped = _pData;
+			this->log_("drop", _pPoint, _nEffect);
+			return(S_OK);
+		}
+		HRESULT STDMETHODCALLTYPE Show(BOOL) override { return(S_OK); }
+
+		ULONG nReference{ 1 };
+		HWND hEntered{};
+		IDataObject* pEntered{};
+		IDataObject* pDropped{};
+
+	private:
+		void log_(const char* _pszName, const POINT* _pPoint, DWORD _nEffect)
+		{
+			m_Log.push_back(std::string(_pszName) + " " + std::to_string(_pPoint->x) + "," +
+				std::to_string(_pPoint->y) + " " + std::to_string(_nEffect));
+		}
+
+		std::vector<std::string>& m_Log;
+	};
 
 	// ---- 드롭 대상 구동(모달 루프 없음) ----
 	POINTL screen_point(HWND _hWnd, POINT _Client)
@@ -502,7 +557,8 @@ namespace
 				[this]() { return(++m_nClock); }, [this]() { return(this->next_id_("card-data")); });
 			m_Drafts = std::make_unique<app::C_DRAFT_COORDINATOR>(Store, 2000,
 				[this]() { return(++m_nClock); }, [this]() { return(++m_nClock); },
-				[this]() { return(++m_nClock * 1000); }, [this]() { return(this->next_id_("draft")); });
+				[this]() { return(++m_nClock * 1000); },
+				[this]() { ++nDraftIds; return(this->next_id_("draft")); });
 			m_Save = std::make_unique<app::C_SAVE_COORDINATOR>(m_Database, m_Repositories, *m_Drafts,
 				[this]() { return(++m_nClock); }, [this]() { return(this->next_id_("save")); });
 			m_hLeft = ::CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
@@ -630,6 +686,14 @@ namespace
 
 		C_FLAKY_STORE& Flaky() { return(Store); }
 
+		// 첫 입력의 카드 생성만 실패시킨다. 파일 가져오기(source = import)는 지난다.
+		void DenyTypedCards()
+		{
+			REQUIRE(m_Database.Execute("CREATE TRIGGER deny_typed BEFORE INSERT ON cards "
+				"WHEN NEW.source <> 'import' BEGIN SELECT RAISE(ABORT, 'deny'); END"));
+		}
+		void AllowTypedCards() { m_Database.Execute("DROP TRIGGER deny_typed"); }
+
 	private:
 		std::string next_id_(const char* _pszPrefix)
 		{
@@ -661,6 +725,7 @@ namespace
 		C_DOCUMENT_PAGE::E_LEAVE_CHOICE eChoice{ C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save };
 		int nPrompts{ 0 };
 		int nChanges{ 0 };
+		int nDraftIds{ 0 };
 		Errors_t Errors;
 		std::function<void()> OnPrompt;
 	};
@@ -730,6 +795,8 @@ TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][
 	C_PAGE Fixture;
 	const auto Path = Fixture.File(L"single.md", std::wstring(L"첫 줄\n둘째 줄"));
 	REQUIRE_FALSE(Fixture.HasSession());
+	std::vector<std::string> Revealed;
+	Fixture.Page().SetRevealObserver([&Revealed](const std::string& _sCardId) { Revealed.push_back(_sCardId); });
 
 	REQUIRE(Fixture.Drop({ hdrop_blob({ Path }) }).All(DROPEFFECT_COPY));
 
@@ -741,7 +808,10 @@ TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][
 	REQUIRE(Fixture.Text() == to_utf8(L"첫 줄\n둘째 줄"));
 	REQUIRE(Fixture.Editor().CursorPosition() == 0);
 	REQUIRE(::GetFocus() == Fixture.Hwnd());
-	REQUIRE(Fixture.nChanges >= 1);
+	REQUIRE(Fixture.nChanges == 1);
+	// 연결은 한 번이다 - 노출은 열기 전 1회와 연결 1회뿐이고(원본 open_card·card_connected) 초안도 하나다.
+	REQUIRE(Revealed == std::vector<std::string>{ Cards.front().sId, Cards.front().sId });
+	REQUIRE(Fixture.nDraftIds == 1);
 	REQUIRE(Fixture.nPrompts == 0);
 	REQUIRE(Fixture.Errors.empty());
 }
@@ -905,12 +975,15 @@ TEST_CASE("PLAN-W7-0028 multi card drop reveals the last card without connecting
 	const auto First = Fixture.File(L"first.txt", std::wstring(L"첫 카드"));
 	const auto Last = Fixture.File(L"last.txt", std::wstring(L"마지막 카드"));
 	REQUIRE(::GetFocus() == Fixture.Hwnd());
+	std::vector<std::string> Revealed;
+	Fixture.Page().SetRevealObserver([&Revealed](const std::string& _sCardId) { Revealed.push_back(_sCardId); });
 
 	REQUIRE(Fixture.Drop({ hdrop_blob({ First, Last }) }).All(DROPEFFECT_COPY));
 
 	const auto Cards = Fixture.Cards();
 	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ to_utf8(L"첫 카드"), to_utf8(L"마지막 카드") });
 	const std::string sTarget = Cards.back().sId;
+	REQUIRE(Revealed == std::vector<std::string>{ sTarget });
 	REQUIRE(Fixture.CurrentCardId() == sTarget);
 	REQUIRE(Fixture.Page().CardList().Projection()->SelectedCardIds() == std::vector<std::string>{ sTarget });
 	REQUIRE_FALSE(Fixture.HasSession());
@@ -938,6 +1011,15 @@ TEST_CASE("PLAN-W7-0029 multi card drop scrolls the last card into view", "[W5-d
 	REQUIRE(List.RowRectDip(19).nTop >= List.ViewportHeightDip());
 	const auto First = Fixture.File(L"visible-first.txt", std::wstring(L"새 첫 카드"));
 	const auto Last = Fixture.File(L"visible-last.txt", std::wstring(L"새 마지막 카드"));
+	// 원본은 명시 노출이 한 번이고 그때 대상 행은 화면 밖이다.
+	std::vector<std::string> Revealed;
+	bool bOffscreen = false;
+	Fixture.Page().SetRevealObserver([&](const std::string& _sCardId)
+		{
+			Revealed.push_back(_sCardId);
+			const auto nTargetRow = List.Projection()->RowForCard(_sCardId);
+			bOffscreen = nTargetRow && List.RowRectDip(*nTargetRow).nTop >= List.ViewportHeightDip();
+		});
 
 	REQUIRE(Fixture.Drop({ hdrop_blob({ First, Last }) }).All(DROPEFFECT_COPY));
 
@@ -952,6 +1034,8 @@ TEST_CASE("PLAN-W7-0029 multi card drop scrolls the last card into view", "[W5-d
 		sTarget = Card.sId;
 	}
 	REQUIRE(Imported == std::vector<std::string>{ to_utf8(L"새 첫 카드"), to_utf8(L"새 마지막 카드") });
+	REQUIRE(Revealed == std::vector<std::string>{ sTarget });
+	REQUIRE(bOffscreen);
 	const auto nRow = List.Projection()->RowForCard(sTarget);
 	REQUIRE(nRow.has_value());
 	const auto Rect = List.RowRectDip(*nRow);
@@ -1008,6 +1092,194 @@ TEST_CASE("W5 composing editor refuses a file drop without prompting", "[W5-drop
 	REQUIRE(Fixture.Errors.empty());
 }
 
+// 대응 원본 없음. 카드도 세션도 없는 편집면의 조합도 거절이다(원본 _protect_empty_surface).
+TEST_CASE("W5 composing editor without a session refuses a file drop", "[W5-drop]")
+{
+	const bool bTwo = GENERATE(false, true);
+	const bool bText = GENERATE(false, true);
+	CAPTURE(bTwo, bText);
+	C_PAGE Fixture;
+	if (bText) { Fixture.Editor().LoadText(L"안녕", 2); }
+	Fixture.Ime.Preedit(Fixture.Hwnd(), L"하");
+	REQUIRE(Fixture.Editor().IsComposing());
+	REQUIRE_FALSE(Fixture.HasSession());
+	std::vector<std::filesystem::path> Paths{ Fixture.File(L"one.txt", std::wstring(L"one")) };
+	if (bTwo) { Paths.push_back(Fixture.File(L"two.txt", std::wstring(L"two"))); }
+
+	Fixture.Drop({ hdrop_blob(Paths) });
+
+	REQUIRE(Fixture.nPrompts == 0);
+	REQUIRE(Fixture.Cards().empty());
+	REQUIRE(Fixture.Editor().IsComposing());
+	REQUIRE(Fixture.Text() == to_utf8(bText ? L"안녕" : L""));
+	REQUIRE(Fixture.Errors.empty());
+}
+
+// 카드 생성 실패로 편집면에만 남은 본문은 이탈 게이트가 묻는다. 원본은 연결 전 초안에 두고 묻지 않는다.
+TEST_CASE("W5 card-less text is not erased by a file drop", "[W5-drop]")
+{
+	C_PAGE Fixture;
+	Fixture.DenyTypedCards();
+	Fixture.Type(L"unsaved words");
+	REQUIRE_FALSE(Fixture.HasSession());
+	REQUIRE(Fixture.Cards().empty());
+	const auto Good = Fixture.File(L"one.txt", std::wstring(L"one"));
+	::SetFocus(Fixture.Page().CardListHwnd());
+
+	SECTION("cancel and failed save keep the text")
+	{
+		Fixture.eChoice = GENERATE(C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel, C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save);
+		Fixture.Drop({ hdrop_blob({ Good }) });
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Cards().empty());
+		REQUIRE_FALSE(Fixture.HasSession());
+		REQUIRE(Fixture.Text() == "unsaved words");
+		REQUIRE(::GetFocus() == Fixture.Hwnd());
+	}
+	SECTION("discard")
+	{
+		Fixture.eChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
+		Fixture.Drop({ hdrop_blob({ Good }) });
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "one" });
+		REQUIRE(Fixture.Text() == "one");
+		REQUIRE(Fixture.HasSession());
+	}
+	SECTION("save retries the card")
+	{
+		Fixture.OnPrompt = [&Fixture]() { Fixture.AllowTypedCards(); };
+		Fixture.Drop({ hdrop_blob({ Good }) });
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "unsaved words", "one" });
+		REQUIRE(Fixture.Text() == "one");
+		REQUIRE(Fixture.HasSession());
+	}
+}
+
+TEST_CASE("W5 card-less text is not erased by opening another card", "[W5-drop]")
+{
+	C_PAGE Fixture;
+	domain::S_CARD Target;
+	REQUIRE(Fixture.CardService().CreateCard(C_PAGE::DocumentA, "target",
+		domain::E_CAPTURE_OPERATION_SOURCE::Typing, std::nullopt, &Target) == app::E_CARD_SERVICE_RESULT::Ok);
+	REQUIRE(Fixture.Page().Refresh());
+	Fixture.DenyTypedCards();
+	Fixture.Type(L"unsaved words");
+	REQUIRE_FALSE(Fixture.HasSession());
+	::SetFocus(Fixture.Page().CardListHwnd());
+
+	SECTION("cancel and failed save keep the text")
+	{
+		Fixture.eChoice = GENERATE(C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel, C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save);
+		REQUIRE_FALSE(Fixture.Page().OpenCard(Target.sId));
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Cards().size() == 1);
+		REQUIRE_FALSE(Fixture.HasSession());
+		REQUIRE(Fixture.Text() == "unsaved words");
+		REQUIRE(::GetFocus() == Fixture.Hwnd());
+	}
+	SECTION("discard")
+	{
+		Fixture.eChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
+		REQUIRE(Fixture.Page().OpenCard(Target.sId));
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "target" });
+		REQUIRE(Fixture.Text() == "target");
+		REQUIRE(Fixture.HasSession());
+	}
+	SECTION("save retries the card")
+	{
+		Fixture.OnPrompt = [&Fixture]() { Fixture.AllowTypedCards(); };
+		REQUIRE(Fixture.Page().OpenCard(Target.sId));
+		REQUIRE(Fixture.nPrompts == 1);
+		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "target", "unsaved words" });
+		REQUIRE(Fixture.Text() == "target");
+		REQUIRE(Fixture.CurrentCardId() == Target.sId);
+	}
+}
+
+TEST_CASE("W5 blank card-less text does not ask before a file drop", "[W5-drop]")
+{
+	C_PAGE Fixture;
+	Fixture.Editor().LoadText(L" \r\n ", 0);
+	const auto Good = Fixture.File(L"one.txt", std::wstring(L"one"));
+
+	Fixture.Drop({ hdrop_blob({ Good }) });
+
+	REQUIRE(Fixture.nPrompts == 0);
+	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "one" });
+}
+
+// 카드는 만들어졌으나 연결에 실패한 뒤의 타자는 카드에 없다 - 저장 선택이 그 본문까지 써야 한다.
+TEST_CASE("W5 save at the leave gate writes text typed after a failed connection", "[W5-drop]")
+{
+	C_PAGE Fixture;
+	Fixture.Flaky().bFailList = true;
+	Fixture.Type(L"kept words");
+	REQUIRE_FALSE(Fixture.HasSession());
+	REQUIRE(Fixture.Cards().size() == 1);
+	Fixture.OnPrompt = [&Fixture]() { Fixture.Flaky().bFailList = false; };
+	const auto Good = Fixture.File(L"one.txt", std::wstring(L"one"));
+
+	Fixture.Drop({ hdrop_blob({ Good }) });
+
+	REQUIRE(Fixture.nPrompts == 1);
+	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "kept words", "one" });
+}
+
+// 셸의 질문은 먼저 저장을 시도하고 실패했을 때만 묻는다(CMain.cpp open_page_).
+TEST_CASE("W5 closing a window with card-less text saves it or asks", "[W5-drop]")
+{
+	using pynote::harness::C_APP_FIXTURE;
+	C_APP_FIXTURE Fixture;
+	Fixture.CreateDocument("second", 1);
+	const std::string sDocument = Fixture.CreateDocument("first", 2);
+	Fixture.Start();
+	REQUIRE(Fixture.App().CreateMainWindow());
+	REQUIRE(Fixture.WindowCount() == 2);
+	C_MAIN& Window = Fixture.Window(0);
+	REQUIRE(*Window.DocumentId() == sDocument);
+	Fixture.Execute("CREATE TRIGGER deny_card BEFORE INSERT ON cards BEGIN SELECT RAISE(ABORT, 'deny'); END");
+	C_APP_FIXTURE::Type(Window, L"unsaved words");
+	REQUIRE_FALSE(Window.DocumentPage().HasSession());
+	const auto cards = [&]()
+	{
+		std::vector<domain::S_CARD> Cards;
+		REQUIRE(Fixture.App().Repositories().ListCards(sDocument, &Cards) == storage::E_REPO_RESULT::Ok);
+		return(Cards);
+	};
+	REQUIRE(cards().empty());
+
+	SECTION("cancel keeps the window and the text")
+	{
+		Fixture.App().RequestCloseWindow(Window.Token());
+		Fixture.Pump();
+		REQUIRE(Fixture.nLeaveAsks == 1);
+		REQUIRE(Fixture.WindowCount() == 2);
+		REQUIRE(::GetWindowTextLengthW(Window.DocumentPage().EditorHwnd()) == 13);
+		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
+	}
+	SECTION("discard closes the window")
+	{
+		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
+		Fixture.App().RequestCloseWindow(Window.Token());
+		Fixture.Pump();
+		REQUIRE(Fixture.nLeaveAsks == 1);
+		REQUIRE(Fixture.WindowCount() == 1);
+		REQUIRE(cards().empty());
+	}
+	SECTION("a card that can be created again is saved without asking")
+	{
+		Fixture.Execute("DROP TRIGGER deny_card");
+		Fixture.App().RequestCloseWindow(Window.Token());
+		Fixture.Pump();
+		REQUIRE(Fixture.nLeaveAsks == 0);
+		REQUIRE(Fixture.WindowCount() == 1);
+		REQUIRE(cards().size() == 1);
+		REQUIRE(cards().front().sBody == "unsaved words");
+	}
+}
+
 // 대응 원본 없음. 만든 카드를 열지 못하면 원본 문구로 알린다(document_page.py:725~726).
 TEST_CASE("W5 unopened imported card is reported", "[W5-drop]")
 {
@@ -1046,6 +1318,7 @@ TEST_CASE("W5 editor registers its drop target on an OLE thread", "[W5-drop]")
 	HRESULT hrOle = E_FAIL;
 	bool bRegistered = false;
 	bool bAfterDestroy = true;
+	bool bHelper = false;
 	std::exception_ptr pFailure;
 	std::thread Worker([&]()
 	{
@@ -1055,6 +1328,7 @@ TEST_CASE("W5 editor registers its drop target on an OLE thread", "[W5-drop]")
 		{
 			C_SURFACE Surface;
 			bRegistered = Surface.Editor.HasDropRegistration();
+			bHelper = EditorDropTargetHasHelper(Surface.Target());
 			Surface.Editor.DestroyWindow();
 			bAfterDestroy = Surface.Editor.HasDropRegistration();
 		}
@@ -1065,7 +1339,45 @@ TEST_CASE("W5 editor registers its drop target on an OLE thread", "[W5-drop]")
 	if (pFailure) { std::rethrow_exception(pFailure); }
 	REQUIRE(SUCCEEDED(hrOle));
 	REQUIRE(bRegistered);
+	REQUIRE(bHelper);
 	REQUIRE_FALSE(bAfterDestroy);
+}
+
+// 대응 원본 없음. 원본 Qt 는 탐색기의 끌기 그림을 셸 도우미로 그린다.
+TEST_CASE("W5 drop target forwards the drag to the shell drag image helper", "[W5-drop]")
+{
+	std::vector<std::string> Log;
+	C_FAKE_HELPER Helper(Log);
+	const HWND hWindow = reinterpret_cast<HWND>(static_cast<INT_PTR>(0x1234));
+	S_EDITOR_DROP_HOST Host;
+	Host.Over = [](const S_EDITOR_DROP_DATA&, DWORD, POINTL, DWORD) -> DWORD { return(DROPEFFECT_LINK); };
+	Host.Drop = [&Log](const S_EDITOR_DROP_DATA&, DWORD, POINTL, DWORD) -> DWORD
+		{
+			Log.push_back("host drop");
+			return(DROPEFFECT_COPY);
+		};
+	Host.pHelper = &Helper;
+	Host.hWindow = hWindow;
+	CComPtr<IDropTarget> pTarget;
+	pTarget.Attach(CreateEditorDropTarget(std::move(Host)));
+	REQUIRE(Helper.nReference == 2);
+	const CComPtr<IDataObject> pData = data_of({ unicode_blob(L"x") });
+
+	DWORD nEffect = ALL_EFFECTS;
+	REQUIRE(pTarget->DragEnter(pData, MK_LBUTTON, POINTL{ 11, 12 }, &nEffect) == S_OK);
+	nEffect = ALL_EFFECTS;
+	REQUIRE(pTarget->DragOver(MK_LBUTTON, POINTL{ 13, 14 }, &nEffect) == S_OK);
+	REQUIRE(pTarget->DragLeave() == S_OK);
+	nEffect = ALL_EFFECTS;
+	REQUIRE(pTarget->Drop(pData, MK_LBUTTON, POINTL{ 15, 16 }, &nEffect) == S_OK);
+
+	REQUIRE(Helper.hEntered == hWindow);
+	REQUIRE(Helper.pEntered == pData.p);
+	REQUIRE(Helper.pDropped == pData.p);
+	REQUIRE(Log == std::vector<std::string>{ "enter 11,12 4", "over 13,14 4", "leave", "drop 15,16 1",
+		"host drop" });
+	pTarget.Release();
+	REQUIRE(Helper.nReference == 1);
 }
 
 // 대응 원본 없음. 원본 경로 동등성(Windows 대소문자 무시)과 구조 오류 판정이다.

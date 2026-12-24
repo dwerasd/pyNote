@@ -53,6 +53,8 @@ public:
 	// 원본 self._error_reporter 자리(파일 드롭 실패: 창, 제목, 본문). 기본값이 없다 - 진짜
 	// 대화상자는 셸이 건다(시험 프로세스가 모달을 열지 않게).
 	using DropErrorReporter = std::function<void(HWND, const std::wstring&, const std::wstring&)>;
+	// 시험 관측 자리: RevealCard 호출(대상 카드)을 행을 옮기기 전에 알린다.
+	using RevealObserver = std::function<void(const std::string&)>;
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -77,6 +79,7 @@ public:
 	// 시험 프로세스가 실제 모달 드래그 루프에 들어가지 않는다. 카드 목록과 편집면에 함께 건다.
 	void SetDragRunner(std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> _Runner);
 	void SetDropErrorReporter(DropErrorReporter _Reporter);
+	void SetRevealObserver(RevealObserver _Observer);
 	// 아래 둘은 Init 앞에 불러야 첫 프레임부터 그려진다. 서비스가 없으면 목록은
 	// 그리지만 않고 행·메시지·Enter·스크롤은 그대로 동작한다.
 	void SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,

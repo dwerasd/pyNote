@@ -34,12 +34,17 @@ S_EDITOR_DROP_DATA ReadEditorDropData(IDataObject* _pData);
 // 돌려줄 DROPEFFECT 하나다. 받지 않으면 DROPEFFECT_NONE.
 DWORD EditorDropEffect(const S_EDITOR_DROP_DATA& _Data, DWORD _nKeyState, DWORD _nAllowed) noexcept;
 
+struct IDropTargetHelper;
+
 struct S_EDITOR_DROP_HOST
 {
 	// (데이터, 키 상태, 화면 좌표, 허용 효과) -> 효과
 	std::function<DWORD(const S_EDITOR_DROP_DATA&, DWORD, POINTL, DWORD)> Over;
 	std::function<void()> Leave;
 	std::function<DWORD(const S_EDITOR_DROP_DATA&, DWORD, POINTL, DWORD)> Drop;
+	// 셸의 끌기 그림 도우미(없으면 그림 없이 동작한다). 대상이 참조를 하나 더 잡는다.
+	IDropTargetHelper* pHelper{ nullptr };
+	HWND hWindow{ nullptr };
 };
 
 // 아래 셋은 참조 수 1 로 만든다.
@@ -49,6 +54,7 @@ IDropSource* CreateEditorDropSource();
 // 컨트롤이 사라진 뒤 OLE 가 참조를 들고 있어도 호출이 닿지 않게 한다.
 void DetachEditorDropTarget(IDropTarget* _pTarget) noexcept;
 bool IsEditorDropTargetAttached(IDropTarget* _pTarget) noexcept;
+bool EditorDropTargetHasHelper(IDropTarget* _pTarget) noexcept;
 
 inline constexpr UINT_PTR EDITOR_DROP_TIMER_ID = 3;
 // Qt 평문 편집기의 끌기 중 자동 스크롤 주기와 가장자리 폭(DIP)이다.

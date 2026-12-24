@@ -174,6 +174,7 @@ struct C_DOCUMENT_PAGE::S_STATE
 	C_DOCUMENT_PAGE::DragDeletePrompt DragDelete;
 	C_DOCUMENT_PAGE::ChangeNotifier Notifier;
 	C_DOCUMENT_PAGE::DropErrorReporter DropReporter;
+	C_DOCUMENT_PAGE::RevealObserver Revealed;
 	std::uint64_t nDropSequence{};
 	// S5: 필터의 "현재 선택값" 은 core 가 아니라 페이지가 든다(선례 bMultiSelectionEnabled,
 	// spec §3.1.7) - core 는 값을 소유할 getter 를 얻지 않는다. 비영속(canon §2-6/native §2-7):
@@ -200,6 +201,12 @@ struct C_DOCUMENT_PAGE::S_STATE
 	std::int64_t cursor_position() const
 	{
 		return(static_cast<std::int64_t>(Editor.CursorPosition()));
+	}
+
+	// 카드 생성에 실패해 세션 없이 편집면에만 남은 본문. 빈 본문 판정은 첫 입력 경로와 같다.
+	bool has_unstored_text_() const
+	{
+		return(!sDraftId && hEditor && !domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(this->editor_text()));
 	}
 
 	void set_editor_text(const std::string& _sText)
@@ -312,7 +319,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 			::SetFocus(hEditor);
 			return(true);
 		}
-		if (sDraftId && pOwner->RequestLeave() == app::E_LEAVE_RESULT::Denied) { return(false); }
+		if ((sDraftId || (_bReplaceEditor && this->has_unstored_text_()))
+			&& pOwner->RequestLeave() == app::E_LEAVE_RESULT::Denied) { return(false); }
 		domain::S_CARD Card;
 		if (pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok || Card.nDeletedAtUs)
 		{
@@ -518,7 +526,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 원본 can_leave_editor(protect_now=True) - 조합 중이면 거부하고, 더티 초안은 보호한 뒤 승인을 받는다.
 		const app::DropLeaveGate Gate = [this](bool)
 			{
-				if (sDraftId && (Editor.IsComposing() || !pOwner->Protect())) { return(false); }
+				// 조합 중이면 세션이 없어도 거부한다.
+				if (Editor.IsComposing() || (sDraftId && !pOwner->Protect())) { return(false); }
 				return(pOwner->CanLeave() != app::E_LEAVE_RESULT::Denied);
 			};
 		const app::C_DROP_IMPORT_COORDINATOR Coordinator(Pipeline, &inspect_drop_path,
@@ -927,6 +936,11 @@ void C_DOCUMENT_PAGE::SetDropErrorReporter(DropErrorReporter _Reporter)
 	m_pState->DropReporter = std::move(_Reporter);
 }
 
+void C_DOCUMENT_PAGE::SetRevealObserver(RevealObserver _Observer)
+{
+	m_pState->Revealed = std::move(_Observer);
+}
+
 void C_DOCUMENT_PAGE::SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
 	d2d::C_D2D_BRUSH_CACHE* _pBrushCache, d2d::C_D2D_TEXT* _pText)
 {
@@ -973,13 +987,18 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 	// 원본 can_leave_editor: 조합 중이면 더티 여부와 무관하게 대화상자 없이 거부한다. 연결 전 빈
 	// 편집면의 조합도 같다(_protect_empty_surface).
 	if (m_pState->composing_()) { return(app::E_LEAVE_RESULT::Denied); }
-	if (!m_pState->sDraftId) { return(app::E_LEAVE_RESULT::ApprovedClean); }
-	const std::string sDraftId = *m_pState->sDraftId;
-	const auto Session = m_pState->pDraftCoordinator->Session(sDraftId);
-	if (!Session) { return(app::E_LEAVE_RESULT::Denied); }
-	// 깨끗한 세션은 승인만 한다(원본 can_leave_editor: session.dirty 가 아니면 True) - 세션을 여기서
-	// 풀면 앱 종료의 persist(승인 뒤)가 편집기 카드를 잃는다(실측 2026-08-21 D-04: 재시작 복원 실패).
-	if (!Session->bDirty) { return(app::E_LEAVE_RESULT::ApprovedClean); }
+	const std::optional<std::string> sDraftId = m_pState->sDraftId;
+	if (sDraftId)
+	{
+		const auto Session = m_pState->pDraftCoordinator->Session(*sDraftId);
+		if (!Session) { return(app::E_LEAVE_RESULT::Denied); }
+		// 깨끗한 세션은 승인만 한다(원본 can_leave_editor: session.dirty 가 아니면 True) - 세션을 여기서
+		// 풀면 앱 종료의 persist(승인 뒤)가 편집기 카드를 잃는다(실측 2026-08-21 D-04: 재시작 복원 실패).
+		if (!Session->bDirty) { return(app::E_LEAVE_RESULT::ApprovedClean); }
+	}
+	// CEILING: 원본은 카드 없는 본문을 연결 전 초안에 보관하고 묻지 않는다. 여기는 그 초안이 없어
+	// 저장·버리기를 묻는다 - 상향 경로 = 연결 전 초안 보호.
+	else if (!m_pState->has_unstored_text_()) { return(app::E_LEAVE_RESULT::ApprovedClean); }
 	E_LEAVE_CHOICE eChoice = E_LEAVE_CHOICE::Cancel;
 	if (m_pState->LeavePrompt) { eChoice = m_pState->LeavePrompt(m_pState->hEditor); }
 	else
@@ -993,11 +1012,12 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 	if (eChoice == E_LEAVE_CHOICE::Cancel) { ::SetFocus(m_pState->hEditor); return(app::E_LEAVE_RESULT::Denied); }
 	if (eChoice == E_LEAVE_CHOICE::Save)
 	{
+		// 셸의 질문은 먼저 저장하고, 그 발행이 창의 문서를 바꿀 수 있다 - 연결이 풀린 것은 실패가 아니다.
 		if (!this->Save()) { ::SetFocus(m_pState->hEditor); return(app::E_LEAVE_RESULT::Denied); }
 		return(app::E_LEAVE_RESULT::ApprovedAfterSave);
 	}
 	// 버리기는 원본도 승인 단계에서 세션을 버리고 편집면을 비운다(can_leave_editor 의 else 분기).
-	if (m_pState->pDraftCoordinator->DiscardSession(sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
+	if (sDraftId && m_pState->pDraftCoordinator->DiscardSession(*sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
 	{
 		return(app::E_LEAVE_RESULT::Denied);
 	}
@@ -1348,6 +1368,7 @@ bool C_DOCUMENT_PAGE::DeleteDraggedCard(const std::string& _sCardId)
 bool C_DOCUMENT_PAGE::RevealCard(const std::string& _sCardId)
 {
 	if (!m_pState || !m_pState->Projection) { return(false); }
+	if (m_pState->Revealed) { m_pState->Revealed(_sCardId); }
 	// 원본은 index 가 유효하지 않으면 취소 앞에서 돌아간다 - 선택도 대기도 그대로다.
 	const auto nRow = m_pState->Projection->RowForCard(_sCardId);
 	if (!nRow) { return(false); }
@@ -1367,7 +1388,13 @@ bool C_DOCUMENT_PAGE::OpenSelectedCard()
 
 bool C_DOCUMENT_PAGE::Save()
 {
-	if (!m_pState->sDraftId) { return(true); }
+	if (!m_pState->sDraftId)
+	{
+		if (!m_pState->has_unstored_text_()) { return(true); }
+		// 카드가 없으면 첫 입력 경로로 다시 만든다.
+		m_pState->synchronize_editor({ E_TEXT_INPUT_SOURCE::Typing, 1 });
+		if (!m_pState->sDraftId) { return(false); }
+	}
 	const auto Result = m_pState->pSaveCoordinator->Save(*m_pState->sDraftId);
 	if (Result.eOutcome != app::E_SAVE_OUTCOME::Saved && Result.eOutcome != app::E_SAVE_OUTCOME::Unchanged)
 	{
