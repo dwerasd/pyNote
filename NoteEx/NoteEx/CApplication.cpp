@@ -1184,6 +1184,11 @@ struct CApplication::S_STATE : CMessageFilter
 		}
 		pOwner->PublishDocumentChange(sDocumentId);
 		if (!Previous) { return; }
+		// 원본은 발행 뒤에도 같은 창이 같은 문서를 보고 있을 때만 드러내거나 되돌린다.
+		if (this->window_for_workspace(_sRequestWindowId) != pRequester || pRequester->DocumentId() != sDocumentId)
+		{
+			return;
+		}
 		C_DOCUMENT_PAGE& Page = pRequester->DocumentPage();
 		if (!Page.RevealCreatedCard(sCardId)) { Page.RestoreView(*Previous); }
 	}
