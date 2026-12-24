@@ -275,6 +275,7 @@
     <ClInclude Include="CHistoryView.h" />
     <ClInclude Include="CThreadModalGuard.h" />
     <ClInclude Include="CImportDialog.h" />
+    <ClInclude Include="CEditorDropTarget.h" />
 	<ClInclude Include="CFindBar.h" />
   </ItemGroup>
   <ItemGroup>
@@ -299,6 +300,7 @@
     <ClCompile Include="CSettingsDialog.cpp" />
     <ClCompile Include="CHistoryView.cpp" />
     <ClCompile Include="CImportDialog.cpp" />
+    <ClCompile Include="CEditorDropTarget.cpp" />
 	<ClCompile Include="CFindBar.cpp" />
 	<ClCompile Include="CTextEditorCommands.cpp" />
   </ItemGroup>

@@ -31,6 +31,8 @@ namespace d2d
 	class C_D2D_BRUSH_CACHE;
 }
 struct UBreakIterator;
+// 끌어 놓기 데이터 판정 결과(CEditorDropTarget.h).
+struct S_EDITOR_DROP_DATA;
 
 enum class E_TEXT_INPUT_SOURCE { None, Typing, Paste };
 
@@ -56,6 +58,8 @@ struct S_TEXT_EDITOR_FRAME
 	bool bPreeditDrawn{ false };
 	// 선택 글자색으로 문단 배치를 다시 그린 횟수.
 	std::size_t nHighlightDraws{ 0 };
+	// 끌어 놓기 삽입 위치 표시를 그렸다.
+	bool bDropCaretDrawn{ false };
 };
 
 using ContentChangedHandler = std::function<void(const S_TEXT_CHANGE&)>;
@@ -77,6 +81,10 @@ enum E_EDITOR_MENU : UINT
 	EDITOR_MENU_DELETE,
 	EDITOR_MENU_SELECT_ALL,
 };
+// 원본 files_dropped 신호 - 편집면에 놓인 로컬 파일 경로들이다.
+using FilesDroppedHandler = std::function<void(const std::vector<std::wstring>&)>;
+// 선택을 끌 때의 실행기(진짜 ::DoDragDrop 은 셸이 건다).
+using EditorDragRunner = std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)>;
 
 class C_TEXT_EDITOR final : public CWindowImpl<C_TEXT_EDITOR>
 {
@@ -122,6 +130,15 @@ public:
 	// 커서 왼쪽 가장자리·세로 중앙. 배치가 없거나 보이지 않으면 false.
 	bool PointFromPosition(std::size_t _nPosition, POINT* _pClientPx);
 	std::size_t PositionFromPoint(POINT _ClientPx);
+	// ---- 끌어 놓기(W5 S5, 구현은 CEditorDropTarget.cpp) ----
+	// 처리기가 없으면 파일 끌기를 거절한다.
+	void SetFilesDroppedHandler(FilesDroppedHandler _Handler);
+	// 실행기가 없으면 선택을 끌어도 아무것도 하지 않는다.
+	void SetDragRunner(EditorDragRunner _Runner);
+	IDropTarget* DropTargetForTest() const noexcept;
+	std::optional<std::size_t> DropCaret() const noexcept;
+	// RegisterDragDrop 등록 보유 여부. 실패는 치명적이지 않다.
+	bool HasDropRegistration() const noexcept;
 
 	// 아래는 CTextEditorCommands.cpp 에 있다(S3 [W5-find-view]).
 	void SetFindHandler(EditorFindHandler _Handler);
@@ -338,6 +355,17 @@ private:
 	void end_drag_();
 	bool point_in_selection_(POINT _ClientPx, std::size_t _nHit);
 
+	void create_drop_target_();
+	void destroy_drop_target_();
+	DWORD drag_over_(const S_EDITOR_DROP_DATA& _Data, DWORD _nKeyState, POINTL _Screen, DWORD _nAllowed);
+	void drag_leave_();
+	DWORD drop_(const S_EDITOR_DROP_DATA& _Data, DWORD _nKeyState, POINTL _Screen, DWORD _nAllowed);
+	void drop_text_(const std::wstring& _sText, std::size_t _nPosition, bool _bMoveSelection);
+	void start_selection_drag_();
+	void show_drop_caret_(std::size_t _nPosition);
+	int drop_scroll_direction_(POINT _ClientPx) const;
+	void drop_scroll_tick_();
+
 	bool ensure_target_();
 	void release_target_() noexcept;
 	void recover_device_();
@@ -419,4 +447,13 @@ private:
 	float m_fScrollX{ 0.0f };
 	bool m_bHorizontalBar{ false };
 	int m_nHWheel{ 0 };
+
+	// ---- 끌어 놓기 ----
+	CComPtr<IDropTarget> m_pDropTarget;
+	bool m_bDropRegistered{ false };
+	FilesDroppedHandler m_FilesDropped;
+	EditorDragRunner m_DragRunner;
+	std::optional<std::size_t> m_nDropCaret;
+	POINT m_DropPoint{};
+	bool m_bDropTimer{ false };
 };

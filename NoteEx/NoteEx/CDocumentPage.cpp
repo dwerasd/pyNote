@@ -21,6 +21,13 @@
 #include "pynote/core/storage/database.h"
 #include "pynote/core/storage/repositories.h"
 
+// 파일 드롭(W5 S5) - core 가져오기 실행기와 파일 판독.
+#include "pynote/core/application/drop_import_plan.h"
+#include "pynote/core/application/import_controller.h"
+#include "pynote/core/application/import_pipeline.h"
+#include "pynote/platform/win32_import_support.h"
+#include <filesystem>
+
 #include "CChangeBus.h"
 #include "CDocumentListShell.h"
 
@@ -109,6 +116,26 @@ namespace
 		default: return(std::nullopt);
 		}
 	}
+
+	// ---- 파일 드롭(W5 S5) ----
+	// 원본 path.exists()/is_dir()/is_file() 판정이다(심볼릭 링크는 따라간다).
+	app::E_DROP_PATH_KIND inspect_drop_path(const app::S_DROP_IMPORT_CANDIDATE& _Candidate)
+	{
+		std::error_code Error;
+		const auto Status = std::filesystem::status(std::filesystem::path(wide(_Candidate.sPath)), Error);
+		if (!std::filesystem::exists(Status)) { return(app::E_DROP_PATH_KIND::Missing); }
+		if (std::filesystem::is_directory(Status)) { return(app::E_DROP_PATH_KIND::Directory); }
+		return(std::filesystem::is_regular_file(Status) ?
+			app::E_DROP_PATH_KIND::LocalRegularFile : app::E_DROP_PATH_KIND::Other);
+	}
+
+	// 원본 Path 동등성(Windows) - 구분자를 통일하고 대소문자를 접는다.
+	std::string drop_path_key(std::wstring _sPath)
+	{
+		std::replace(_sPath.begin(), _sPath.end(), L'/', L'\\');
+		::CharLowerBuffW(_sPath.data(), static_cast<DWORD>(_sPath.size()));
+		return(utf8(std::move(_sPath)));
+	}
 }
 
 struct C_DOCUMENT_PAGE::S_STATE
@@ -146,6 +173,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	C_DOCUMENT_PAGE::LeavePrompt LeavePrompt;
 	C_DOCUMENT_PAGE::DragDeletePrompt DragDelete;
 	C_DOCUMENT_PAGE::ChangeNotifier Notifier;
+	C_DOCUMENT_PAGE::DropErrorReporter DropReporter;
+	std::uint64_t nDropSequence{};
 	// S5: 필터의 "현재 선택값" 은 core 가 아니라 페이지가 든다(선례 bMultiSelectionEnabled,
 	// spec §3.1.7) - core 는 값을 소유할 getter 를 얻지 않는다. 비영속(canon §2-6/native §2-7):
 	// S_DOCUMENT_UI_STATE 에 열이 없고 재오픈은 항상 "모든 출처" 로 보인다.
@@ -469,6 +498,61 @@ struct C_DOCUMENT_PAGE::S_STATE
 		return(nResult);
 	}
 
+	// ---- 파일 드롭(W5 S5) ----
+	// 원본 _handle_files_dropped(document_page.py:633~738). 검증·중복 제거·판독 상한·보고 문구는
+	// core 가져오기 실행기가 소유하고 여기서는 이탈 게이트·목록·연결을 잇는다.
+	void import_dropped_files(const std::vector<std::wstring>& _Paths)
+	{
+		if (bCleaned || _Paths.empty()) { return; }
+		app::S_DROP_IMPORT_REQUEST Request;
+		Request.sWindowId = sWorkspaceId;
+		Request.sDocumentId = sDocumentId;
+		Request.sCorrelationId = "drop-" + std::to_string(++nDropSequence);
+		for (const std::wstring& sPath : _Paths)
+		{
+			Request.Candidates.push_back({ utf8(sPath), drop_path_key(sPath) });
+		}
+		const domain::C_PARAGRAPH_PARSER Parser;
+		const app::C_IMPORT_PIPELINE Pipeline(Parser, &pynote::platform::DecodeSystemAnsi);
+		std::vector<domain::S_CARD> Created;
+		// 원본 can_leave_editor(protect_now=True) - 조합 중이면 거부하고, 더티 초안은 보호한 뒤 승인을 받는다.
+		const app::DropLeaveGate Gate = [this](bool)
+			{
+				if (sDraftId && (Editor.IsComposing() || !pOwner->Protect())) { return(false); }
+				return(pOwner->CanLeave() != app::E_LEAVE_RESULT::Denied);
+			};
+		const app::C_DROP_IMPORT_COORDINATOR Coordinator(Pipeline, &inspect_drop_path,
+			&pynote::platform::ReadFileBounded, Gate,
+			app::MakeDropImportCardCreator(*pCardService, *pDatabase, Parser, &Created));
+		const app::S_DROP_IMPORT_EXECUTION Execution = Coordinator.Execute(Coordinator.Prepare(Request));
+
+		if (!Created.empty())
+		{
+			// 원본 card_model.add_cards 와 content_changed 다 - 목록은 리셋하지 않는다.
+			this->refresh_cards(false);
+			this->notify_change();
+		}
+		std::vector<std::string> ConnectionErrors;
+		if (Execution.ePostAction == app::E_DROP_IMPORT_POST_ACTION::ConnectOnlyCreated)
+		{
+			// 원본 open_card: 카드 화면으로 돌아와 행을 먼저 드러낸 뒤 연다. 새 초안의 커서는 0 이다.
+			if (pOwner->IsHistoryVisible()) { pOwner->FocusCardList(); }
+			pOwner->RevealCard(Execution.CreatedCardIds.front());
+			if (this->open_card(Execution.CreatedCardIds.front(), true)) { Editor.SetCursorPosition(0); }
+			else { ConnectionErrors.push_back(utf8(L"생성한 카드를 편집면에 연결하지 못했습니다.")); }
+		}
+		else if (Execution.ePostAction == app::E_DROP_IMPORT_POST_ACTION::RevealLastCreated)
+		{
+			// 여러 장이면 편집면에 연결하지 않고 마지막 성공 카드만 선택·표시한다.
+			pOwner->RevealCard(Execution.CreatedCardIds.back());
+		}
+		const auto Report = app::BuildDropImportReport(Execution, ConnectionErrors);
+		if (Report && DropReporter)
+		{
+			DropReporter(hEditor, wide(Report->sTitle), wide(Report->sMessage));
+		}
+	}
+
 	// hListHost 는 CMain 이 만들고 여러 문서를 거쳐 재사용하는 장수 pane 이다 - 페이지가
 	// 만들지도 부수지도 않으므로 WM_NCDESTROY 자동 해제를 쓸 수 없다. 제거는 Cleanup() 이
 	// 명시로 한다(spec §3.1.5, ratified departure). 서브클래스 id 는 2 다. 자식 컨트롤의
@@ -648,6 +732,8 @@ bool C_DOCUMENT_PAGE::Init(
 	// 정리한 페이지를 다시 열 때도 걸리도록 Init 마다 건다.
 	State.Editor.SetContentChangedHandler([&State](const S_TEXT_CHANGE& _Change)
 		{ State.synchronize_editor(_Change); });
+	State.Editor.SetFilesDroppedHandler([&State](const std::vector<std::wstring>& _Paths)
+		{ State.import_dropped_files(_Paths); });
 	// 카드 목록 소유 tooltips 창 - 스트립 3개는 서브클래스 자동 표시, 카드 목록은 트래킹
 	// 형이다(spec §3.2.7~8, decision H-4: 진짜 shower/hider 를 이 Init 이 직접 건다).
 	State.hTooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr,
@@ -832,7 +918,13 @@ void C_DOCUMENT_PAGE::SetDragRunner(
 	std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> _Runner)
 {
 	// 메뉴 실행기와 같은 전달자다 - 페이지는 스스로 설치하지 않는다(fix1).
+	m_pState->Editor.SetDragRunner(_Runner);
 	m_pState->CardList.SetDragRunner(std::move(_Runner));
+}
+
+void C_DOCUMENT_PAGE::SetDropErrorReporter(DropErrorReporter _Reporter)
+{
+	m_pState->DropReporter = std::move(_Reporter);
 }
 
 void C_DOCUMENT_PAGE::SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,

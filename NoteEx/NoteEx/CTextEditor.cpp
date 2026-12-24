@@ -1,4 +1,5 @@
 ﻿#include "CTextEditor.h"
+#include "CEditorDropTarget.h"
 
 #include <uiautomation.h>
 #include <windowsx.h>
@@ -610,6 +611,10 @@ LRESULT C_TEXT_EDITOR::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	this->capture_palette_();
 	m_fLineHeightDip = 0.0f;
 	this->update_scroll_bar_();
+	// 끌어 놓기: 정리한 페이지를 다시 열어도 새 창에 다시 건다.
+	m_nDropCaret.reset();
+	m_bDropTimer = false;
+	this->create_drop_target_();
 	_bHandled = FALSE;
 	return(0);
 }
@@ -625,6 +630,7 @@ LRESULT C_TEXT_EDITOR::OnDestroy(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	}
 	::KillTimer(this->m_hWnd, EDITOR_CARET_TIMER_ID);
 	::KillTimer(this->m_hWnd, EDITOR_DRAG_TIMER_ID);
+	this->destroy_drop_target_();
 	if (m_bFocused)
 	{
 		::DestroyCaret();
@@ -740,6 +746,10 @@ LRESULT C_TEXT_EDITOR::OnTimer(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 	else if (_wParam == EDITOR_DRAG_TIMER_ID)
 	{
 		this->auto_scroll_();
+	}
+	else if (_wParam == EDITOR_DROP_TIMER_ID)
+	{
+		this->drop_scroll_tick_();
 	}
 	else
 	{
@@ -905,10 +915,13 @@ LRESULT C_TEXT_EDITOR::OnMouseMove(UINT, WPARAM, LPARAM _lParam, BOOL&)
 	const POINT Point{ GET_X_LPARAM(_lParam), GET_Y_LPARAM(_lParam) };
 	if (m_eDrag == E_DRAG::Held)
 	{
-		if (std::abs(Point.x - m_PressPoint.x) > ::GetSystemMetrics(SM_CXDRAG)
-			|| std::abs(Point.y - m_PressPoint.y) > ::GetSystemMetrics(SM_CYDRAG))
+		// Qt manhattanLength() > startDragDistance - 그 안에서 놓으면 누른 자리로 커서를 옮긴다.
+		if (this->px_to_dip_(std::abs(Point.x - m_PressPoint.x) + std::abs(Point.y - m_PressPoint.y))
+			> EDITOR_DRAG_START_DIP)
 		{
 			m_bHeldMoved = true;
+			// 선택을 끈다. 뒤에 멤버를 읽지 않는다.
+			this->start_selection_drag_();
 		}
 		return(0);
 	}
@@ -2226,6 +2239,25 @@ void C_TEXT_EDITOR::draw_(ID2D1DeviceContext* _pDc)
 				_pDc->FillRectangle(D2D1::RectF(Origin.x + fX, fCaretTop,
 					Origin.x + fX + fPixel, fCaretTop + fLine), pText);
 				m_Frame.bCaretDrawn = true;
+			}
+		}
+		// 끌어 놓기 삽입 위치(원본 Qt 의 dnd 커서) - 포커스·깜빡임과 무관하다.
+		if (m_nDropCaret && m_Buffer.ParagraphAt(*m_nDropCaret) == i)
+		{
+			const std::size_t nLocal = (std::min)(*m_nDropCaret - (std::min)(*m_nDropCaret, m_Buffer.ParagraphStart(i)),
+				m_Buffer.ParagraphLength(i));
+			const std::size_t nOffset = this->display_offset_(i, nLocal);
+			float fX = 0.0f;
+			float fY = 0.0f;
+			DWRITE_HIT_TEST_METRICS Metrics{};
+			pLayout->HitTestTextPosition(static_cast<UINT32>(nOffset), FALSE, &fX, &fY, &Metrics);
+			const float fCaretTop = fTop + static_cast<float>(line_of(line_metrics(pLayout.Get()), nOffset)) * fLine;
+			if (fCaretTop + 0.5f >= EDITOR_INSET_DIP && fCaretTop < fHeight)
+			{
+				const float fPixel = 96.0f / static_cast<float>(m_nDpi);
+				_pDc->FillRectangle(D2D1::RectF(Origin.x + fX, fCaretTop,
+					Origin.x + fX + fPixel, fCaretTop + fLine), pText);
+				m_Frame.bDropCaretDrawn = true;
 			}
 		}
 		if (this->is_preedit_paragraph_(i)) { m_Frame.bPreeditDrawn = true; }

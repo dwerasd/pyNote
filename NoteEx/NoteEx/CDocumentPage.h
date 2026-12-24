@@ -50,6 +50,9 @@ public:
 	// 카드 생성·저장 완료를 창에 알리는 자리다. 비소유 TU 가 Init 을 부르므로
 	// 시그니처를 늘리지 않고 별도 setter 로만 받는다(계약 plan R1 F17).
 	using ChangeNotifier = std::function<void()>;
+	// 원본 self._error_reporter 자리(파일 드롭 실패: 창, 제목, 본문). 기본값이 없다 - 진짜
+	// 대화상자는 셸이 건다(시험 프로세스가 모달을 열지 않게).
+	using DropErrorReporter = std::function<void(HWND, const std::wstring&, const std::wstring&)>;
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -71,8 +74,9 @@ public:
 	// 페이지 픽스처는 이 함수를 부르지 않으므로 컨트롤 기본값(빈 실행기)이 남는다.
 	void SetContextMenuExecutor(std::function<UINT(HMENU, POINT)> _Executor);
 	// 진짜 ::DoDragDrop 러너도 같은 이유로 셸이 건다(fix1) - 컨트롤 기본값이 비어 있어야
-	// 시험 프로세스가 실제 모달 드래그 루프에 들어가지 않는다.
+	// 시험 프로세스가 실제 모달 드래그 루프에 들어가지 않는다. 카드 목록과 편집면에 함께 건다.
 	void SetDragRunner(std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> _Runner);
+	void SetDropErrorReporter(DropErrorReporter _Reporter);
 	// 아래 둘은 Init 앞에 불러야 첫 프레임부터 그려진다. 서비스가 없으면 목록은
 	// 그리지만 않고 행·메시지·Enter·스크롤은 그대로 동작한다.
 	void SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
