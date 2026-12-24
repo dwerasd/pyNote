@@ -37,6 +37,7 @@
 #include "CDocumentListShell.h"
 
 #include <CommCtrl.h>
+#include <DarkCore/DPrint.h>
 
 #include <algorithm>
 #include <chrono>
@@ -203,6 +204,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	std::string sDocumentId;
 	std::optional<std::string> sDraftId{};
 	std::optional<std::string> sCurrentCardId{};
+	// 원본 card_editor 의 _new_session: 카드 세션이 없는 편집면의 글을 받치는 NEW 초안이다.
+	std::optional<std::string> sNewDraftId{};
 	// 행 <-> 카드 매핑과 선택은 프로젝션이 단독 소유한다(구 ListCardIds 중복 소유 제거).
 	C_CARD_LIST CardList;
 	// hEditor 는 이 컨트롤의 창 핸들이다.
@@ -330,12 +333,6 @@ struct C_DOCUMENT_PAGE::S_STATE
 		return(static_cast<std::int64_t>(Editor.CursorPosition()));
 	}
 
-	// 카드 생성에 실패해 세션 없이 편집면에만 남은 본문. 빈 본문 판정은 첫 입력 경로와 같다.
-	bool has_unstored_text_() const
-	{
-		return(!sDraftId && hEditor && !domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(this->editor_text()));
-	}
-
 	void set_editor_text(const std::string& _sText)
 	{
 		bSynchronizing = true;
@@ -345,6 +342,103 @@ struct C_DOCUMENT_PAGE::S_STATE
 		bSynchronizing = false;
 		// 연결이 바뀌는 자리는 모두 여기를 지난다(본문을 두는 첫 입력 연결은 open_card 가 맡는다).
 		this->refresh_footer_(true);
+	}
+
+	// ---- 카드 없는 편집면(원본 card_editor.py 의 _new_session) ----
+	// 원본 _prepare_empty_surface: 빈 편집면으로 돌아가기 전에 NEW 초안을 확보한다. 남은 NEW 초안이
+	// 있으면 최신 것을 잇는다. 실패하면 호출부가 지금 연결을 유지한다.
+	bool prepare_empty_surface_()
+	{
+		if (sNewDraftId) { return(true); }
+		try
+		{
+			const auto Opened = pDraftCoordinator->OpenNew(sDocumentId);
+			if (Opened.eOutcome == app::E_DRAFT_OUTCOME::Ok && Opened.Session)
+			{
+				sNewDraftId = Opened.Session->sDraftId;
+				return(true);
+			}
+		}
+		catch (const std::exception&) {}
+		DBGPRINT(L"빈 편집면 전환 전 NEW 초안 확보에 실패했습니다: document=%s", wide(sDocumentId).c_str());
+		return(false);
+	}
+
+	// 원본 _load_empty_surface: NEW 초안의 글과 커서를 편집면에 올린다.
+	void load_empty_surface_()
+	{
+		const auto Session = sNewDraftId ? pDraftCoordinator->Session(*sNewDraftId) : std::nullopt;
+		this->set_editor_text(Session ? Session->sText : std::string{});
+		if (Session)
+		{
+			Editor.SetCursorPosition(static_cast<std::size_t>(
+				(std::max<std::int64_t>)(0, Session->nCursorPositionQchar)));
+		}
+	}
+
+	// 원본 _release_new_backing. 첫 입력이 카드에 연결되면 행까지 버리고(못 버리면 놓기만 한다),
+	// 카드를 열 때는 놓기만 해 저장된 행이 다음 빈 편집면에 돌아온다.
+	void release_new_backing_(bool _bDiscard)
+	{
+		if (!sNewDraftId) { return; }
+		if (!_bDiscard || pDraftCoordinator->DiscardSession(*sNewDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
+		{
+			if (_bDiscard) { DBGPRINT(L"카드 연결 뒤 NEW 초안 폐기에 실패했습니다"); }
+			pDraftCoordinator->ReleaseSession(*sNewDraftId);
+		}
+		sNewDraftId.reset();
+	}
+
+	// 원본 _protect_empty_surface: 편집면의 글이 NEW 초안에 남아야 참이다. 조합 거부는 호출부가 먼저 본다.
+	bool protect_empty_surface_()
+	{
+		// NEW 초안이 없는 것은 편집면이 없는 페이지(Init 전·Cleanup 뒤)뿐이어야 한다.
+		if (!sNewDraftId) { return(!hEditor); }
+		const auto Updated = pDraftCoordinator->UpdateSession(
+			*sNewDraftId, this->editor_text(), this->cursor_position(), false);
+		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Updated.Session) { return(false); }
+		if (!Updated.Session->bDirty) { return(true); }
+		const auto Result = pDraftCoordinator->ProtectNow(*sNewDraftId);
+		return(Result.eOutcome == app::E_DRAFT_OUTCOME::Ok || Result.eOutcome == app::E_DRAFT_OUTCOME::NoOp);
+	}
+
+	// 원본 _clear_editor(빈 카드 정리 제외): 놓은 카드 세션의 자리에 NEW 초안의 글을 올린다.
+	// 부르기 전에 NEW 초안을 확보한다.
+	void show_empty_surface_()
+	{
+		sDraftId.reset();
+		sCurrentCardId.reset();
+		bCardSaveFailed = false;
+		FirstInput->ResetAfterAcceptedClose();
+		this->load_empty_surface_();
+		sFileStatus.clear();
+		this->file_state_changed_();
+	}
+
+	// 원본 _cleanup_empty_card: 깨끗한 세션의 확정 본문이 비었으면 휴지통으로 보낸다. 조합 거부는 호출부
+	// 몫이다. 지웠으면 _bDeleted. 실패는 false 로 알리되 이탈 경로는 그대로 떠난다.
+	bool cleanup_empty_card_(const std::optional<app::S_DRAFT_SESSION>& _Session, bool& _bDeleted)
+	{
+		_bDeleted = false;
+		if (!_Session || !_Session->sCardId || _Session->bDirty) { return(true); }
+		try
+		{
+			domain::S_CARD Card;
+			// 원본 card.body.strip() - 공백만 있는 본문은 비었다.
+			if (pRepositories->GetCard(*_Session->sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
+				Card.nDeletedAtUs || !domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(Card.sBody)) { return(true); }
+			if (CleanupObserved) { CleanupObserved(); }
+			domain::S_CARD Deleted;
+			_bDeleted = pCardService->SoftDelete(Card.sId, Card.sCurrentRevisionId, true, std::nullopt, &Deleted) ==
+				app::E_CARD_SERVICE_RESULT::Ok;
+			if (_bDeleted) { return(true); }
+			DBGPRINT(L"빈 카드 정리가 거부됐지만 편집기 이탈을 계속합니다: card=%s", wide(*_Session->sCardId).c_str());
+		}
+		catch (const std::exception&)
+		{
+			DBGPRINT(L"빈 카드 정리 중 예외가 났지만 편집기 이탈을 계속합니다: card=%s", wide(*_Session->sCardId).c_str());
+		}
+		return(false);
 	}
 
 	app::E_CARD_SORT_MODE service_sort() const noexcept
@@ -493,19 +587,29 @@ struct C_DOCUMENT_PAGE::S_STATE
 	}
 
 	// 원본 detach_session_quietly(card_editor.py:579~593): 묻지 않고 초안을 보호한 뒤 확정 없이
-	// 세션만 놓는다. 보호가 거부되면(조합 중·쓰기 실패) 지금 세션을 그대로 둔다.
+	// 세션만 놓는다. 보호가 거부되면(조합 중·쓰기 실패) 지금 세션을 그대로 둔다. 비운 카드는 정리한다.
 	bool detach_session_quietly_()
 	{
 		if (!sDraftId) { return(true); }
-		if (!pOwner->Protect()) { return(false); }
-		this->discard_session_for_deleted_card_();
+		if (!pOwner->Protect() || !this->prepare_empty_surface_()) { return(false); }
+		const auto Session = pDraftCoordinator->Session(*sDraftId);
+		pDraftCoordinator->ReleaseSession(*sDraftId);
+		bool bDeleted = false;
+		this->cleanup_empty_card_(Session, bDeleted);
+		this->show_empty_surface_();
+		if (bDeleted)
+		{
+			this->refresh_cards();
+			this->notify_change();
+		}
 		return(true);
 	}
 
 	// 원본은 성공한 열기마다 card_connected -> _card_connected -> reveal_card 가 돌아, 연 카드
 	// 한 장만 현재·선택으로 남기고 화면에 들인다. _bReveal=false 는 그 예외다 - Shift 를 쥔
 	// 클릭의 열기(C_CARD_LIST::OpenKeepsSelection)만 넘긴다.
-	bool open_card(const std::string& _sCardId, bool _bReplaceEditor, bool _bReveal = true)
+	// 카드 id 는 값으로 받는다 - 이탈 중의 빈 카드 정리가 목록을 다시 읽어 호출부의 문자열이 바뀔 수 있다.
+	bool open_card(const std::string _sCardId, bool _bReplaceEditor, bool _bReveal = true)
 	{
 		bRecoveryDeclined = false;
 		// 원본 can_leave_editor: 조합 중에는 다른 카드로 갈아타지 않는다 - 연결 전 빈 편집면의
@@ -528,8 +632,13 @@ struct C_DOCUMENT_PAGE::S_STATE
 			::SetFocus(hEditor);
 			return(true);
 		}
-		if ((sDraftId || (_bReplaceEditor && this->has_unstored_text_()))
-			&& pOwner->RequestLeave() == app::E_LEAVE_RESULT::Denied) { return(false); }
+		if (sDraftId)
+		{
+			if (pOwner->RequestLeave() == app::E_LEAVE_RESULT::Denied) { return(false); }
+		}
+		// 원본 open_card: 카드 없는 편집면은 보호한 뒤 넘어간다. 첫 입력의 연결(_bReplaceEditor=false)은
+		// 원본이 open_card 를 거치지 않는다.
+		else if (_bReplaceEditor && !this->protect_empty_surface_()) { return(false); }
 		domain::S_CARD Card;
 		if (pRepositories->GetCard(_sCardId, &Card) != storage::E_REPO_RESULT::Ok || Card.nDeletedAtUs)
 		{
@@ -537,6 +646,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		}
 		const auto Opened = this->open_draft_(Card);
 		if (Opened.eOutcome != app::E_DRAFT_OUTCOME::Ok || !Opened.Session) { return(false); }
+		// 첫 입력의 연결은 카드 초안이 글을 받은 뒤에 NEW 초안을 버린다(synchronize_editor).
+		if (_bReplaceEditor) { this->release_new_backing_(false); }
 		sDraftId = Opened.Session->sDraftId;
 		sCurrentCardId = Card.sId;
 		// 앞 카드의 저장 실패 표시를 넘겨받지 않는다.
@@ -584,33 +695,17 @@ struct C_DOCUMENT_PAGE::S_STATE
 		if (eResult == storage::E_REPO_RESULT::Ok && !Card.nDeletedAtUs) { return; }
 		// 원본은 보호 실패를 경고만 하고 계속한다.
 		if (Session->bDirty) { pOwner->Protect(); }
-		// CEILING: 원본은 _prepare_empty_surface() 실패 시 연결을 유지하지만 W3 첫 입력 모델에는
-		// NEW backing 초안이 없어 대응물이 없다 - 해제는 무조건 진행한다.
-		pDraftCoordinator->ReleaseSession(*sDraftId);
-		sDraftId.reset();
-		sCurrentCardId.reset();
-		FirstInput->ResetAfterAcceptedClose();
-		this->set_editor_text({});
-		sFileStatus.clear();
-		this->file_state_changed_();
+		this->discard_session_for_deleted_card_();
 	}
 
-	// 원본 card_editor.discard_session_for_deleted_card(:619~632)의 쌍둥이다. 위
-	// release_if_removed_ 의 해제·비움 꼬리를 그대로 쓰되 더티 보호(:249)는 없다 - 초안은
+	// 원본 card_editor.discard_session_for_deleted_card(:619~632)다. 더티 보호는 없다 - 초안은
 	// 이미 SoftDelete 에 discard 로 넘겼고, 여기서 다시 보호하면 사용자가 버리기로 한 초안이
-	// 복구 후보로 남는다(W4 S4 spec §3.3.7).
-	// CEILING: 원본은 _prepare_empty_surface() 실패 시 연결을 유지하지만 W3 첫 입력 모델에는
-	// NEW backing 초안이 없어 대응물이 없다 - release_if_removed_ 와 같은 처분이다.
+	// 복구 후보로 남는다(W4 S4 spec §3.3.7). NEW 초안을 확보하지 못하면 연결을 유지한다.
 	void discard_session_for_deleted_card_()
 	{
-		if (!sDraftId) { return; }
+		if (!sDraftId || !this->prepare_empty_surface_()) { return; }
 		pDraftCoordinator->ReleaseSession(*sDraftId);
-		sDraftId.reset();
-		sCurrentCardId.reset();
-		FirstInput->ResetAfterAcceptedClose();
-		this->set_editor_text({});
-		sFileStatus.clear();
-		this->file_state_changed_();
+		this->show_empty_surface_();
 	}
 
 	// 원본 _body_for_drag(document_page.py:969~976). 1) 편집기에 연결된 카드면 편집기 평문
@@ -845,6 +940,13 @@ struct C_DOCUMENT_PAGE::S_STATE
 		const bool bPaste = _Change.eSource == E_TEXT_INPUT_SOURCE::Paste;
 		if (!sDraftId)
 		{
+			// 원본 _sync_empty_backing: 카드 없는 글의 모든 변경을 NEW 초안에 적는다. 조합 중에는
+			// 붙여넣기만 적는다.
+			this->sync_composing_();
+			if (sNewDraftId && (!Editor.IsComposing() || bPaste))
+			{
+				pDraftCoordinator->UpdateSession(*sNewDraftId, sText, nCursor, bPaste);
+			}
 			if (_Change.eSource == E_TEXT_INPUT_SOURCE::None || _Change.nAddedChars == 0) { return; }
 			// 확정과 다음 조합이 함께 온 통지는 조합이 닫히는 확정에서 카드를 만든다.
 			if (Editor.IsComposing() && !bPaste) { return; }
@@ -867,6 +969,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		// 원본 _sync_session: 새 편집은 파일 상태 문구를 "편집 중" 으로 덮는다.
 		sFileStatus.clear();
 		const auto Updated = pDraftCoordinator->UpdateSession(*sDraftId, sText, nCursor, bPaste);
+		// 방금 연결한 카드 초안이 글을 받았다 - NEW 초안을 버린다(원본 _connect_pending_card 의 순서).
+		this->release_new_backing_(true);
 		if (Updated.eOutcome != app::E_DRAFT_OUTCOME::Ok) { return; }
 		if (sCurrentCardId)
 		{
@@ -894,17 +998,18 @@ struct C_DOCUMENT_PAGE::S_STATE
 	// 원본 set_ime_composing 자리 - 저장 거부와 idle 보호 취소는 코디네이터가 소유한다.
 	void sync_composing_()
 	{
-		if (sDraftId) { pDraftCoordinator->SetImeComposing(*sDraftId, this->composing_()); }
+		const std::optional<std::string>& sTarget = sDraftId ? sDraftId : sNewDraftId;
+		if (sTarget) { pDraftCoordinator->SetImeComposing(*sTarget, this->composing_()); }
 	}
 
 	// 원본 protect_now 의 저장 절반이다. 조합 거부는 호출부(Protect)가 먼저 본다.
 	bool protect_draft_()
 	{
-		// 카드 생성에 실패했던 글은 여기서 다시 만든다. 또 실패해도 닫기는 저장·버리기를 묻는다.
-		if (!sDraftId && this->has_unstored_text_()) { this->synchronize_editor({ E_TEXT_INPUT_SOURCE::Typing, 1 }); }
-		if (!sDraftId) { return(true); }
+		if (!sDraftId) { return(this->protect_empty_surface_()); }
 		const auto Session = pDraftCoordinator->Session(*sDraftId);
 		if (!Session || !Session->bDirty) { return(true); }
+		// 원본 protect_now 는 먼저 _sync_session 을 돌린다 - 글자 없이 옮긴 커서까지 적는다.
+		pDraftCoordinator->UpdateSession(*sDraftId, this->editor_text(), this->cursor_position(), false);
 		const auto Result = pDraftCoordinator->ProtectNow(*sDraftId);
 		return(Result.eOutcome == app::E_DRAFT_OUTCOME::Ok || Result.eOutcome == app::E_DRAFT_OUTCOME::NoOp);
 	}
@@ -1107,6 +1212,7 @@ bool C_DOCUMENT_PAGE::Init(
 	State.sCurrentCardId.reset();
 	State.Pending.reset();
 	State.sFileStatus.clear();
+	State.sNewDraftId.reset();
 	// 새 페이지의 출처 필터는 "모두" 다 - 앞 문서의 값이 남으면 새 콤보와 어긋난다.
 	State.eSourceFilter.reset();
 	State.hInstance = _hInstance;
@@ -1394,6 +1500,10 @@ bool C_DOCUMENT_PAGE::Init(
 	State.CardList.ScrollToPixel(static_cast<int>((std::min<std::int64_t>)(
 		(std::numeric_limits<int>::max)(),
 		(std::max<std::int64_t>)(0, UiState.nListScrollPosition))));
+	// 원본 CardEditor.__init__ -> _open_empty_surface: 카드 없는 편집면은 NEW 초안이 받치고, 남은
+	// 글이 있으면 묻지 않고 올린다.
+	if (!State.prepare_empty_surface_()) { this->Cleanup(); return(false); }
+	State.load_empty_surface_();
 	if (UiState.sEditorCardId)
 	{
 		const auto Suppressed = State.editor_restore_suppressed(*UiState.sEditorCardId);
@@ -1549,17 +1659,17 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 		return(app::E_LEAVE_RESULT::Denied);
 	}
 	const std::optional<std::string> sDraftId = m_pState->sDraftId;
-	if (sDraftId)
+	// 원본 can_leave_editor: 카드 세션이 없으면 묻지 않고 빈 편집면을 보호한다.
+	if (!sDraftId)
 	{
-		const auto Session = m_pState->pDraftCoordinator->Session(*sDraftId);
-		if (!Session) { return(app::E_LEAVE_RESULT::Denied); }
-		// 깨끗한 세션은 승인만 한다(원본 can_leave_editor: session.dirty 가 아니면 True) - 세션을 여기서
-		// 풀면 앱 종료의 persist(승인 뒤)가 편집기 카드를 잃는다(실측 2026-08-21 D-04: 재시작 복원 실패).
-		if (!Session->bDirty) { return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean)); }
+		return(m_pState->protect_empty_surface_() ?
+			m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean) : app::E_LEAVE_RESULT::Denied);
 	}
-	// CEILING: 원본은 카드 없는 본문을 연결 전 초안에 보관하고 묻지 않는다. 여기는 그 초안이 없어
-	// 저장·버리기를 묻는다 - 상향 경로 = 연결 전 초안 보호.
-	else if (!m_pState->has_unstored_text_()) { return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean)); }
+	const auto Session = m_pState->pDraftCoordinator->Session(*sDraftId);
+	if (!Session) { return(app::E_LEAVE_RESULT::Denied); }
+	// 깨끗한 세션은 승인만 한다(원본 can_leave_editor: session.dirty 가 아니면 True) - 세션을 여기서
+	// 풀면 앱 종료의 persist(승인 뒤)가 편집기 카드를 잃는다(실측 2026-08-21 D-04: 재시작 복원 실패).
+	if (!Session->bDirty) { return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean)); }
 	E_LEAVE_CHOICE eChoice = E_LEAVE_CHOICE::Cancel;
 	if (m_pState->LeavePrompt) { eChoice = m_pState->LeavePrompt(m_pState->hEditor); }
 	else
@@ -1581,17 +1691,14 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::CanLeave()
 		if (!this->Save()) { ::SetFocus(m_pState->hEditor); return(app::E_LEAVE_RESULT::Denied); }
 		return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedAfterSave));
 	}
-	// 버리기는 원본도 승인 단계에서 세션을 버리고 편집면을 비운다(can_leave_editor 의 else 분기).
-	if (sDraftId && m_pState->pDraftCoordinator->DiscardSession(*sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
+	// 버리기는 원본도 승인 단계에서 세션을 버리고 빈 편집면으로 간다(can_leave_editor 의 else 분기).
+	// NEW 초안을 확보한 뒤에만 버린다. 버린 세션은 더티였으므로 빈 카드 정리는 없다.
+	if (!m_pState->prepare_empty_surface_() ||
+		m_pState->pDraftCoordinator->DiscardSession(*sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
 	{
 		return(app::E_LEAVE_RESULT::Denied);
 	}
-	m_pState->sDraftId.reset();
-	m_pState->sCurrentCardId.reset();
-	m_pState->FirstInput->ResetAfterAcceptedClose();
-	m_pState->set_editor_text({});
-	m_pState->sFileStatus.clear();
-	m_pState->file_state_changed_();
+	m_pState->show_empty_surface_();
 	return(m_pState->approved_(app::E_LEAVE_RESULT::ApprovedClean));
 }
 
@@ -1603,21 +1710,24 @@ app::E_LEAVE_RESULT C_DOCUMENT_PAGE::RequestLeave()
 	if (m_pState->sDraftId && !this->Protect()) { ::SetFocus(m_pState->hEditor); return(app::E_LEAVE_RESULT::Denied); }
 	const auto Result = this->CanLeave();
 	if (Result == app::E_LEAVE_RESULT::Denied) { return(Result); }
+	bool bDeleted = false;
 	if (m_pState->sDraftId)
 	{
-		// 원본 _release_clean_session 은 저장된 초안 행까지 지운다 - 남으면 그 카드를 다시 열 수 없다.
-		if (m_pState->pDraftCoordinator->DiscardSession(*m_pState->sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
+		// 원본 _release_clean_session: NEW 초안 확보 -> 저장된 초안 행 폐기(남으면 그 카드를 다시 열 수
+		// 없다) -> 빈 카드 정리 -> 빈 편집면.
+		const auto Session = m_pState->pDraftCoordinator->Session(*m_pState->sDraftId);
+		if (!m_pState->prepare_empty_surface_() ||
+			m_pState->pDraftCoordinator->DiscardSession(*m_pState->sDraftId).eOutcome != app::E_DRAFT_OUTCOME::Ok)
 		{
 			return(app::E_LEAVE_RESULT::Denied);
 		}
-		m_pState->sDraftId.reset();
-		m_pState->sCurrentCardId.reset();
-		m_pState->FirstInput->ResetAfterAcceptedClose();
-		m_pState->set_editor_text({});
-		m_pState->sFileStatus.clear();
-		m_pState->file_state_changed_();
+		m_pState->cleanup_empty_card_(Session, bDeleted);
+		m_pState->show_empty_surface_();
 	}
+	// 원본 card_deleted -> _card_deleted: 목록을 다시 읽고 다른 창에 알린다.
+	if (bDeleted) { m_pState->refresh_cards(); }
 	this->FocusCardList();
+	if (bDeleted) { m_pState->notify_change(); }
 	return(Result);
 }
 
@@ -1659,7 +1769,8 @@ bool C_DOCUMENT_PAGE::Cleanup()
 	// 변경은 이미 모두 반영돼 있어 Protect 는 현재 초안을 본다.
 	m_pState->Editor.SetContentChangedHandler({});
 	// 정리는 거부할 수 없다 - 남은 조합은 창과 함께 버려지고 확정된 본문은 보호한다.
-	if (m_pState->sDraftId) { m_pState->pDraftCoordinator->SetImeComposing(*m_pState->sDraftId, false); }
+	const std::optional<std::string>& sSurface = m_pState->sDraftId ? m_pState->sDraftId : m_pState->sNewDraftId;
+	if (sSurface) { m_pState->pDraftCoordinator->SetImeComposing(*sSurface, false); }
 	bool bOk = m_pState->protect_draft_();
 	if (m_pState->sDraftId)
 	{
@@ -1667,6 +1778,8 @@ bool C_DOCUMENT_PAGE::Cleanup()
 		bOk = bOk && Released.eOutcome == app::E_DRAFT_OUTCOME::Ok;
 		m_pState->sDraftId.reset();
 	}
+	// 카드 없는 글의 NEW 초안 행은 남긴다 - 다음에 문서를 열면 묻지 않고 올린다.
+	m_pState->release_new_backing_(false);
 	// hListHost 는 페이지가 만들지도 부수지도 않는다(CMain 이 재활용하는 장수 pane 이다) -
 	// 서브클래스만 여기서 명시로 걷는다. 최종 Cleanup() 은 소멸자 안에서 도는데, 그 시점에
 	// 도 hListHost 는 보통 살아 있다(CMain 소유). WM_NCDESTROY 에 맡기면 페이지 객체가
@@ -1730,20 +1843,15 @@ bool C_DOCUMENT_PAGE::CleanupEmptyCardBeforeExit()
 	auto& State = *m_pState;
 	// 원본 _cleanup_empty_card(card_editor.py:1233): 연결된 깨끗한 세션이고 조합 중이 아닐 때만.
 	if (State.bCleaned || !State.sDraftId || State.composing_()) { return(true); }
-	const auto Session = State.pDraftCoordinator->Session(*State.sDraftId);
-	if (!Session || !Session->sCardId || Session->bDirty) { return(true); }
-	domain::S_CARD Card;
-	// 원본 card.body.strip() - 공백만 있는 본문은 비었다.
-	if (State.pRepositories->GetCard(*Session->sCardId, &Card) != storage::E_REPO_RESULT::Ok ||
-		Card.nDeletedAtUs || !domain::C_PARAGRAPH_PARSER().IsZeroParagraphInput(Card.sBody)) { return(true); }
-	if (State.CleanupObserved) { State.CleanupObserved(); }
-	domain::S_CARD Deleted;
-	if (State.pCardService->SoftDelete(Card.sId, Card.sCurrentRevisionId, true, std::nullopt, &Deleted) !=
-		app::E_CARD_SERVICE_RESULT::Ok) { return(false); }
-	// 원본 card_deleted -> _card_deleted(document_page.py:1204): 목록을 다시 읽고 다른 창에 알린다.
-	State.refresh_cards();
-	State.notify_change();
-	return(true);
+	bool bDeleted = false;
+	const bool bOk = State.cleanup_empty_card_(State.pDraftCoordinator->Session(*State.sDraftId), bDeleted);
+	if (bDeleted)
+	{
+		// 원본 card_deleted -> _card_deleted(document_page.py:1204): 목록을 다시 읽고 다른 창에 알린다.
+		State.refresh_cards();
+		State.notify_change();
+	}
+	return(bOk);
 }
 
 void C_DOCUMENT_PAGE::Layout()
@@ -1907,9 +2015,7 @@ bool C_DOCUMENT_PAGE::DeleteCards(const std::vector<std::string>& _CardIds)
 	if (_CardIds.empty()) { return(false); }
 	auto& State = *m_pState;
 	// 원본 _can_run_destructive_command -> can_leave_editor(protect_now=True) 다.
-	// Protect() 는 세션이 없거나 깨끗하면 참을 돌려주고, CanLeave() 도 세션이 없으면 승인이다.
-	// CEILING: 원본은 여기서 빈 편집면 초안(_protect_empty_surface)도 보호하지만 W3 첫 입력
-	// 모델에는 연결 전 초안이 없어 대응물이 없다 - W6 보호/복구 조각에서 재판정한다.
+	// 카드 세션이 없으면 둘 다 빈 편집면의 NEW 초안을 보호한다.
 	if (!this->Protect()) { return(false); }
 	if (this->CanLeave() == app::E_LEAVE_RESULT::Denied) { return(false); }
 	for (const std::string& sCardId : _CardIds)
@@ -2116,13 +2222,8 @@ bool C_DOCUMENT_PAGE::OpenSelectedCard()
 bool C_DOCUMENT_PAGE::Save(bool _bInteractive)
 {
 	m_pState->sFileStatus.clear();
-	if (!m_pState->sDraftId)
-	{
-		if (!m_pState->has_unstored_text_()) { return(true); }
-		// 카드가 없으면 첫 입력 경로로 다시 만든다.
-		m_pState->synchronize_editor({ E_TEXT_INPUT_SOURCE::Typing, 1 });
-		if (!m_pState->sDraftId) { return(false); }
-	}
+	// 원본 save_current: 카드 세션이 없으면 할 일이 없다 - 글은 NEW 초안에 있다.
+	if (!m_pState->sDraftId) { return(true); }
 	const auto Result = m_pState->pSaveCoordinator->Save(*m_pState->sDraftId);
 	if (Result.eOutcome != app::E_SAVE_OUTCOME::Saved && Result.eOutcome != app::E_SAVE_OUTCOME::Unchanged)
 	{

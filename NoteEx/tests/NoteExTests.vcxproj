@@ -241,6 +241,7 @@
 	<ClCompile Include="harness\src\w7_app_import_test.cpp" />
 	<ClCompile Include="harness\src\w6_app_history_test.cpp" />
 	<ClCompile Include="harness\src\w5_app_footer_test.cpp" />
+	<ClCompile Include="harness\src\w6_app_empty_surface_test.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

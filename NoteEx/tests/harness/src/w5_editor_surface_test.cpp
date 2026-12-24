@@ -648,11 +648,12 @@ namespace
 		}
 
 		// 살아 있는 편집 세션(초안 코디네이터가 들고 있는 것)이다. DB 보호 시점을 기다리지 않는다.
+		// 원본 page.editor.session 은 카드 세션이다 - 빈 편집면의 NEW 초안 세션(new_session)은 뺀다.
 		std::optional<app::S_DRAFT_SESSION> Session() const
 		{
 			for (auto it = m_DraftIds.rbegin(); it != m_DraftIds.rend(); ++it)
 			{
-				if (const auto Value = m_Drafts->Session(*it)) { return(Value); }
+				if (const auto Value = m_Drafts->Session(*it); Value && Value->sCardId) { return(Value); }
 			}
 			return(std::nullopt);
 		}

@@ -799,6 +799,8 @@ TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][
 	REQUIRE_FALSE(Fixture.HasSession());
 	std::vector<std::string> Revealed;
 	Fixture.Page().SetRevealObserver([&Revealed](const std::string& _sCardId) { Revealed.push_back(_sCardId); });
+	// 빈 편집면의 NEW 초안은 페이지가 뜰 때 이미 ID 를 받았다(원본 open_new).
+	const int nDraftIdsBefore = Fixture.nDraftIds;
 
 	REQUIRE(Fixture.Drop({ hdrop_blob({ Path }) }).All(DROPEFFECT_COPY));
 
@@ -813,7 +815,7 @@ TEST_CASE("PLAN-W5-0011 single file drop connects with cursor zero", "[W5-drop][
 	REQUIRE(Fixture.nChanges == 1);
 	// 연결은 한 번이다 - 노출은 열기 전 1회와 연결 1회뿐이고(원본 open_card·card_connected) 초안도 하나다.
 	REQUIRE(Revealed == std::vector<std::string>{ Cards.front().sId, Cards.front().sId });
-	REQUIRE(Fixture.nDraftIds == 1);
+	REQUIRE(Fixture.nDraftIds == nDraftIdsBefore + 1);
 	REQUIRE(Fixture.nPrompts == 0);
 	REQUIRE(Fixture.Errors.empty());
 }
@@ -939,15 +941,23 @@ namespace
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_single_import_draft_coordinator_return_and_exception_failures[return]
 TEST_CASE("PLAN-W6-0034 a refused draft open leaves an empty editor and reports once", "[W5-drop][PLAN-W6-0034]")
 {
-	check_failed_connection([](C_PAGE& _Fixture) { _Fixture.Flaky().bFailList = true; });
+	// 원본은 open_card 만 실패시킨다. 이탈 때의 NEW 초안 열기가 ID 를 받은 뒤부터 조회를 막는다.
+	check_failed_connection([](C_PAGE& _Fixture)
+		{
+			_Fixture.OnDraftId = [&_Fixture]() { _Fixture.Flaky().bFailList = true; };
+		});
 }
 
 // 대응 원본: tests/ui/test_editor_file_drop.py::test_single_import_draft_coordinator_return_and_exception_failures[exception]
 TEST_CASE("PLAN-W6-0035 a throwing draft open leaves an empty editor and reports once", "[W5-drop][PLAN-W6-0035]")
 {
+	// 첫 ID 는 이탈 때의 NEW 초안이고 둘째가 카드 초안 열기다.
 	check_failed_connection([](C_PAGE& _Fixture)
 		{
-			_Fixture.OnDraftId = []() { throw std::runtime_error("injected draft open"); };
+			_Fixture.OnDraftId = [nIds = 0]() mutable
+				{
+					if (++nIds == 2) { throw std::runtime_error("injected draft open"); }
+				};
 		});
 }
 
@@ -1159,7 +1169,8 @@ TEST_CASE("W5 composing editor without a session refuses a file drop", "[W5-drop
 	REQUIRE(Fixture.Errors.empty());
 }
 
-// 카드 생성 실패로 편집면에만 남은 본문은 이탈 게이트가 묻는다. 원본은 연결 전 초안에 두고 묻지 않는다.
+// 카드 생성 실패로 편집면에만 남은 본문은 NEW 초안이 묻지 않고 지킨다(원본 can_leave_editor 의 세션 없음
+// 갈래는 _protect_empty_surface 만 부른다).
 TEST_CASE("W5 card-less text is not erased by a file drop", "[W5-drop]")
 {
 	C_PAGE Fixture;
@@ -1170,34 +1181,14 @@ TEST_CASE("W5 card-less text is not erased by a file drop", "[W5-drop]")
 	const auto Good = Fixture.File(L"one.txt", std::wstring(L"one"));
 	::SetFocus(Fixture.Page().CardListHwnd());
 
-	SECTION("cancel and failed save keep the text")
-	{
-		Fixture.eChoice = GENERATE(C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel, C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save);
-		Fixture.Drop({ hdrop_blob({ Good }) });
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Cards().empty());
-		REQUIRE_FALSE(Fixture.HasSession());
-		REQUIRE(Fixture.Text() == "unsaved words");
-		REQUIRE(::GetFocus() == Fixture.Hwnd());
-	}
-	SECTION("discard")
-	{
-		Fixture.eChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
-		Fixture.Drop({ hdrop_blob({ Good }) });
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "one" });
-		REQUIRE(Fixture.Text() == "one");
-		REQUIRE(Fixture.HasSession());
-	}
-	SECTION("save retries the card")
-	{
-		Fixture.OnPrompt = [&Fixture]() { Fixture.AllowTypedCards(); };
-		Fixture.Drop({ hdrop_blob({ Good }) });
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "unsaved words", "one" });
-		REQUIRE(Fixture.Text() == "one");
-		REQUIRE(Fixture.HasSession());
-	}
+	Fixture.Drop({ hdrop_blob({ Good }) });
+
+	REQUIRE(Fixture.nPrompts == 0);
+	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "one" });
+	REQUIRE(Fixture.Text() == "one");
+	REQUIRE(Fixture.HasSession());
+	REQUIRE(Fixture.Page().CloseEditor() != app::E_LEAVE_RESULT::Denied);
+	REQUIRE(Fixture.Text() == "unsaved words");
 }
 
 TEST_CASE("W5 card-less text is not erased by opening another card", "[W5-drop]")
@@ -1212,34 +1203,14 @@ TEST_CASE("W5 card-less text is not erased by opening another card", "[W5-drop]"
 	REQUIRE_FALSE(Fixture.HasSession());
 	::SetFocus(Fixture.Page().CardListHwnd());
 
-	SECTION("cancel and failed save keep the text")
-	{
-		Fixture.eChoice = GENERATE(C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel, C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Save);
-		REQUIRE_FALSE(Fixture.Page().OpenCard(Target.sId));
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Cards().size() == 1);
-		REQUIRE_FALSE(Fixture.HasSession());
-		REQUIRE(Fixture.Text() == "unsaved words");
-		REQUIRE(::GetFocus() == Fixture.Hwnd());
-	}
-	SECTION("discard")
-	{
-		Fixture.eChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
-		REQUIRE(Fixture.Page().OpenCard(Target.sId));
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "target" });
-		REQUIRE(Fixture.Text() == "target");
-		REQUIRE(Fixture.HasSession());
-	}
-	SECTION("save retries the card")
-	{
-		Fixture.OnPrompt = [&Fixture]() { Fixture.AllowTypedCards(); };
-		REQUIRE(Fixture.Page().OpenCard(Target.sId));
-		REQUIRE(Fixture.nPrompts == 1);
-		REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "target", "unsaved words" });
-		REQUIRE(Fixture.Text() == "target");
-		REQUIRE(Fixture.CurrentCardId() == Target.sId);
-	}
+	REQUIRE(Fixture.Page().OpenCard(Target.sId));
+
+	REQUIRE(Fixture.nPrompts == 0);
+	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "target" });
+	REQUIRE(Fixture.Text() == "target");
+	REQUIRE(Fixture.CurrentCardId() == Target.sId);
+	REQUIRE(Fixture.Page().CloseEditor() != app::E_LEAVE_RESULT::Denied);
+	REQUIRE(Fixture.Text() == "unsaved words");
 }
 
 TEST_CASE("W5 blank card-less text does not ask before a file drop", "[W5-drop]")
@@ -1254,25 +1225,27 @@ TEST_CASE("W5 blank card-less text does not ask before a file drop", "[W5-drop]"
 	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "one" });
 }
 
-// 카드는 만들어졌으나 연결에 실패한 뒤의 타자는 카드에 없다 - 저장 선택이 그 본문까지 써야 한다.
-TEST_CASE("W5 save at the leave gate writes text typed after a failed connection", "[W5-drop]")
+// 카드는 만들어졌으나 연결에 실패한 뒤의 타자는 카드에 없다 - 그 본문은 NEW 초안에 남는다.
+TEST_CASE("W5 text typed after a failed connection stays in the new draft across a file drop", "[W5-drop]")
 {
 	C_PAGE Fixture;
 	Fixture.Flaky().bFailList = true;
 	Fixture.Type(L"kept words");
 	REQUIRE_FALSE(Fixture.HasSession());
 	REQUIRE(Fixture.Cards().size() == 1);
-	Fixture.OnPrompt = [&Fixture]() { Fixture.Flaky().bFailList = false; };
+	Fixture.Flaky().bFailList = false;
 	const auto Good = Fixture.File(L"one.txt", std::wstring(L"one"));
 
 	Fixture.Drop({ hdrop_blob({ Good }) });
 
-	REQUIRE(Fixture.nPrompts == 1);
-	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "kept words", "one" });
+	REQUIRE(Fixture.nPrompts == 0);
+	REQUIRE(Fixture.Bodies() == std::vector<std::string>{ "k", "one" });
+	REQUIRE(Fixture.Page().CloseEditor() != app::E_LEAVE_RESULT::Denied);
+	REQUIRE(Fixture.Text() == "kept words");
 }
 
-// 셸의 질문은 먼저 저장을 시도하고 실패했을 때만 묻는다(CMain.cpp open_page_).
-TEST_CASE("W5 closing a window with card-less text saves it or asks", "[W5-drop]")
+// 창 닫기는 카드 없는 본문을 묻지도 카드로 만들지도 않고 NEW 초안에 둔다(원본 can_leave_editor).
+TEST_CASE("W5 closing a window with card-less text protects it without asking", "[W5-drop]")
 {
 	using pynote::harness::C_APP_FIXTURE;
 	C_APP_FIXTURE Fixture;
@@ -1294,33 +1267,32 @@ TEST_CASE("W5 closing a window with card-less text saves it or asks", "[W5-drop]
 	};
 	REQUIRE(cards().empty());
 
-	SECTION("cancel keeps the window and the text")
+	const auto draft_texts = [&]()
 	{
+		std::vector<std::string> Texts;
+		for (const domain::S_DRAFT& Draft : Fixture.Drafts(sDocument)) { Texts.push_back(Draft.sDraftText); }
+		return(Texts);
+	};
+
+	SECTION("a failed protection keeps the window and the text")
+	{
+		Fixture.Execute("CREATE TRIGGER deny_draft BEFORE INSERT ON drafts BEGIN SELECT RAISE(ABORT, 'deny'); END");
 		Fixture.App().RequestCloseWindow(Window.Token());
 		Fixture.Pump();
-		REQUIRE(Fixture.nLeaveAsks == 1);
+		REQUIRE(Fixture.nLeaveAsks == 0);
 		REQUIRE(Fixture.WindowCount() == 2);
 		REQUIRE(::GetWindowTextLengthW(Window.DocumentPage().EditorHwnd()) == 13);
-		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
+		Fixture.Execute("DROP TRIGGER deny_draft");
 	}
-	SECTION("discard closes the window")
-	{
-		Fixture.LeaveChoice = C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard;
-		Fixture.App().RequestCloseWindow(Window.Token());
-		Fixture.Pump();
-		REQUIRE(Fixture.nLeaveAsks == 1);
-		REQUIRE(Fixture.WindowCount() == 1);
-		REQUIRE(cards().empty());
-	}
-	SECTION("a card that can be created again is saved without asking")
+	SECTION("a card that could be created again is still only protected")
 	{
 		Fixture.Execute("DROP TRIGGER deny_card");
 		Fixture.App().RequestCloseWindow(Window.Token());
 		Fixture.Pump();
 		REQUIRE(Fixture.nLeaveAsks == 0);
 		REQUIRE(Fixture.WindowCount() == 1);
-		REQUIRE(cards().size() == 1);
-		REQUIRE(cards().front().sBody == "unsaved words");
+		REQUIRE(cards().empty());
+		REQUIRE(draft_texts() == std::vector<std::string>{ "unsaved words" });
 	}
 }
 
