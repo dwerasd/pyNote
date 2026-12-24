@@ -839,27 +839,26 @@ try {
     $editor = [NoteExWindowProbe]::ChildById($shellWindow, 2102)       # IDC_DOCUMENT_EDITOR
     $findInput = [NoteExWindowProbe]::ChildById($shellWindow, 2103)    # IDC_DOCUMENT_FIND
     $replaceInput = [NoteExWindowProbe]::ChildById($shellWindow, 2104) # IDC_DOCUMENT_REPLACE
-    $historyList = [NoteExWindowProbe]::ChildById($shellWindow, 2105)  # IDC_DOCUMENT_HISTORY
+    $historyView = [NoteExWindowProbe]::ChildByClass($shellWindow, 'NoteExHistoryView')
     # 자식 HWND 생성·가시화가 창 열거보다 늦을 수 있다 - 정착까지 기다려 관측한다.
     $predicates.ActualPageChildWindows = Wait-Condition {
         $status = [NoteExWindowProbe]::ChildById($shellWindow, 2106); $cardList = [NoteExWindowProbe]::ChildById($shellWindow, 2101)
         $editor = [NoteExWindowProbe]::ChildById($shellWindow, 2102); $findInput = [NoteExWindowProbe]::ChildById($shellWindow, 2103)
-        $replaceInput = [NoteExWindowProbe]::ChildById($shellWindow, 2104); $historyList = [NoteExWindowProbe]::ChildById($shellWindow, 2105)
+        $replaceInput = [NoteExWindowProbe]::ChildById($shellWindow, 2104); $historyView = [NoteExWindowProbe]::ChildByClass($shellWindow, 'NoteExHistoryView')
         return (
         $status -ne [IntPtr]::Zero -and $cardList -ne [IntPtr]::Zero -and
-        $editor -ne [IntPtr]::Zero -and $historyList -ne [IntPtr]::Zero -and
+        $editor -ne [IntPtr]::Zero -and $historyView -ne [IntPtr]::Zero -and
         $findInput -ne [IntPtr]::Zero -and $replaceInput -ne [IntPtr]::Zero -and
         [NoteExWindowProbe]::ClassNameOf($status) -eq 'msctls_statusbar32' -and
         [NoteExWindowProbe]::ClassNameOf($cardList) -eq 'NoteExCardList' -and
-        [NoteExWindowProbe]::ClassNameOf($historyList) -eq 'ListBox' -and
         [NoteExWindowProbe]::ClassNameOf($editor) -eq 'NoteExEditor' -and
         [NoteExWindowProbe]::IsWindowVisible($status) -and
         [NoteExWindowProbe]::IsWindowVisible($cardList) -and
         [NoteExWindowProbe]::IsWindowVisible($editor) -and
-        -not [NoteExWindowProbe]::IsWindowVisible($historyList)) }
+        -not [NoteExWindowProbe]::IsWindowVisible($historyView)) }
     $status = [NoteExWindowProbe]::ChildById($shellWindow, 2106); $cardList = [NoteExWindowProbe]::ChildById($shellWindow, 2101)
     $editor = [NoteExWindowProbe]::ChildById($shellWindow, 2102); $findInput = [NoteExWindowProbe]::ChildById($shellWindow, 2103)
-    $replaceInput = [NoteExWindowProbe]::ChildById($shellWindow, 2104); $historyList = [NoteExWindowProbe]::ChildById($shellWindow, 2105)
+    $replaceInput = [NoteExWindowProbe]::ChildById($shellWindow, 2104); $historyView = [NoteExWindowProbe]::ChildByClass($shellWindow, 'NoteExHistoryView')
 
     # G4-2: 첫 붙여넣기가 DB 카드 하나를 만들고 paste 출처와 편집기 연결을 남긴다.
     # 포커스는 GUI 스레드 큐에 하나뿐이고 두 창이 같은 스레드에 산다. 이후 관측이 이 창을
@@ -885,13 +884,16 @@ try {
     if (-not [NoteExWindowProbe]::PostMessage($shellWindow, 0x0111, [UIntPtr]123, [IntPtr]::Zero)) {
         throw 'Failed to post IDM_BACK for the clean leave'
     }
-    $leftEditor = Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $cardList }
-    $clearedText = ConvertTo-LfText ([NoteExWindowProbe]::WindowTextValue($editor))
+    # 닫은 뒤 초점은 원본처럼 편집기다. 닫기 전에도 편집기이므로 본문이 비워진 것까지 함께 기다린다.
+    $leftEditor = Wait-Condition {
+        [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $editor -and
+        [NoteExWindowProbe]::WindowTextValue($editor) -ceq '' }
     [NoteExWindowProbe]::SendListEnter($cardList)
-    $reopened = Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $editor }
+    $reopened = Wait-Condition {
+        [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $editor -and
+        (ConvertTo-LfText ([NoteExWindowProbe]::WindowTextValue($editor))) -ceq $pasteBody }
     $predicates.ListEnterOpensStoredCard =
-        $leftEditor -and $clearedText -ceq '' -and $reopened -and
-        (ConvertTo-LfText ([NoteExWindowProbe]::WindowTextValue($editor))) -ceq $pasteBody -and
+        $leftEditor -and $reopened -and
         (Send-ProbeMessage $cardList 0x0188) -eq 0
 
     # G4-3: Ctrl+Enter 는 LF 하나만 넣고 Ctrl+S 는 그 본문 그대로 DB 에 남긴다.
@@ -921,7 +923,7 @@ try {
         [NoteExWindowProbe]::StatusPartText($status, 0) -ceq $expectedStatus
     }
 
-    # G4-4: Ctrl+F 는 찾기만, Ctrl+H 는 바꾸기까지 보이고 각각 그 입력에 포커스를 준다.
+    # G4-4: Ctrl+F 는 찾기만, Ctrl+H 는 바꾸기까지 보인다. 포커스는 원본 show_find 처럼 둘 다 찾기 칸이다.
     $findHiddenBefore = -not [NoteExWindowProbe]::IsWindowVisible($findInput) -and
         -not [NoteExWindowProbe]::IsWindowVisible($replaceInput)
     if (-not [NoteExWindowProbe]::SendChordEx($shellWindow, $shellWindow, [byte[]]@(0x11), [byte]0x46)) {
@@ -933,31 +935,32 @@ try {
     if (-not [NoteExWindowProbe]::SendChordEx($shellWindow, $shellWindow, [byte[]]@(0x11), [byte]0x48)) {
         throw 'Failed to post Ctrl+H through the runtime accelerator table'
     }
-    $replaceFocused = Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $replaceInput }
+    $replaceShown = Wait-Condition {
+        [NoteExWindowProbe]::IsWindowVisible($replaceInput) -and
+        [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $findInput }
     $predicates.FindReplaceVisibilityAndFocus =
-        $findHiddenBefore -and $findFocused -and $findOnly -and $replaceFocused -and
-        [NoteExWindowProbe]::IsWindowVisible($findInput) -and
-        [NoteExWindowProbe]::IsWindowVisible($replaceInput)
+        $findHiddenBefore -and $findFocused -and $findOnly -and $replaceShown -and
+        [NoteExWindowProbe]::IsWindowVisible($findInput)
 
-    # G4-6: 실제 런타임 HMENU 의 명령 ID 와 HACCEL 발송. 미구현 스텁은 회색으로만 노출된다.
+    # G4-6: 실제 런타임 HMENU 의 명령 ID 와 HACCEL 발송. 모든 명령이 켜져 있다.
+    # 131 = IDM_FIRST_RUN_GUIDE (구 128 - IDR_MAINFRAME 충돌로 재조정, Resource.h)
     $runtimeMenu = [NoteExWindowProbe]::MenuOf($shellWindow)
     $menuWired = $runtimeMenu -ne [IntPtr]::Zero
-    foreach ($command in @(104, 105, 106, 110, 112, 113, 118, 119, 120, 121, 122, 124)) {
+    foreach ($command in @(104, 105, 106, 110, 112, 113, 118, 119, 120, 121, 122, 124,
+            111, 114, 115, 116, 117, 125, 126, 127, 131)) {
         $state = [NoteExWindowProbe]::CommandState($runtimeMenu, [uint32]$command)
         if ($state -eq [uint32]::MaxValue -or ($state -band 0x0003) -ne 0) { $menuWired = $false }
-    }
-    # 131 = IDM_FIRST_RUN_GUIDE (구 128 - IDR_MAINFRAME 충돌로 재조정, Resource.h)
-    foreach ($command in @(111, 114, 115, 116, 117, 125, 126, 127, 131)) {
-        $state = [NoteExWindowProbe]::CommandState($runtimeMenu, [uint32]$command)
-        if ($state -eq [uint32]::MaxValue -or ($state -band 0x0001) -eq 0) { $menuWired = $false }
     }
     if (-not [NoteExWindowProbe]::SendChordEx($shellWindow, $shellWindow, [byte[]]@(0x11, 0x10), [byte]0x48)) {
         throw 'Failed to post Ctrl+Shift+H through the runtime accelerator table'
     }
-    $historyDispatched = Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $historyList }
+    # 이력 화면이 뜨면 포커스는 그 첫 칸인 탭으로 간다.
+    $historyTabs = [NoteExWindowProbe]::ChildByClass($historyView, 'SysTabControl32')
+    $historyDispatched = $historyTabs -ne [IntPtr]::Zero -and
+        (Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $historyTabs })
     $predicates.RuntimeMenuCommandsAndAcceleratorDispatch =
         $menuWired -and $historyDispatched -and
-        [NoteExWindowProbe]::IsWindowVisible($historyList) -and
+        [NoteExWindowProbe]::IsWindowVisible($historyView) -and
         -not [NoteExWindowProbe]::IsWindowVisible($cardList)
 
     # G4-5: 이력에서 카드 목록 모드로 돌아오면 목록이 다시 보이고 포커스를 가져간다.
@@ -967,7 +970,7 @@ try {
     $listFocused = Wait-Condition { [NoteExWindowProbe]::FocusedWindow($shellWindow) -eq $cardList }
     $predicates.HistoryToCardListModeAndFocus =
         $listFocused -and [NoteExWindowProbe]::IsWindowVisible($cardList) -and
-        -not [NoteExWindowProbe]::IsWindowVisible($historyList)
+        -not [NoteExWindowProbe]::IsWindowVisible($historyView)
 
     # G4-7: Ctrl+P 가 모달리스 검색 셸을 소유·표시하고 실제 유니코드 질의 EDIT 에 포커스를 준다.
     $searchAbsentBefore =
@@ -1058,12 +1061,15 @@ try {
     $restoredMatches = @($windows | Where-Object { $_.Title -ceq $shellTitle })
     if ($restoredMatches.Count -eq 1) {
         $restoredWindow = $restoredMatches[0].Handle
-        $restoredEditor = [NoteExWindowProbe]::ChildById($restoredWindow, 2102)
-        $restoredList = [NoteExWindowProbe]::ChildById($restoredWindow, 2101)
         # 복원 직후에는 레이아웃 전이라 pane 폭이 0 으로 읽힐 수 있다 - 정착까지 기다려 관측한다.
+        # 제목은 자식 창보다 먼저 붙으므로 자식도 기다리는 동안 매번 다시 찾는다.
         $predicates.RestartRestoresPageUiState = Wait-Condition {
-            $restoredLeftFrame = [NoteExWindowProbe]::Frame(
-                [NoteExWindowProbe]::ChildById($restoredWindow, 2001))
+            $restoredPane = [NoteExWindowProbe]::ChildById($restoredWindow, 2001)
+            $restoredEditor = [NoteExWindowProbe]::ChildById($restoredWindow, 2102)
+            $restoredList = [NoteExWindowProbe]::ChildById($restoredWindow, 2101)
+            if ($restoredPane -eq [IntPtr]::Zero -or $restoredEditor -eq [IntPtr]::Zero -or
+                $restoredList -eq [IntPtr]::Zero) { return $false }
+            $restoredLeftFrame = [NoteExWindowProbe]::Frame($restoredPane)
             $script:restoredLeftWidth = $restoredLeftFrame.Right - $restoredLeftFrame.Left
             return (
                 $draggedWidth -ge ($leftWidthBeforeDrag + 16) -and

@@ -876,6 +876,24 @@ owner 세 갈래를 각각 지키는 것과 맞춘다).
 
 ---
 
+# 다중 창 수명주기 스모크 — 앱 결선 뒤 술어 4개 기대값 개정과 관측 보정 1건 (W7, 2026-12-24)
+
+- 변경(기대값, 37 술어 집합 불변):
+  - `ActualPageChildWindows`·`HistoryToCardListModeAndFocus`: 이력 창을 임시 `ListBox`(컨트롤 ID 2105)에서 실제
+    화면 `NoteExHistoryView` 로 바꿨다.
+  - `ListEnterOpensStoredCard`: 카드를 닫은 뒤 초점이 카드 목록이 아니라 편집기다. 닫기 전에도 초점이 편집기라
+    본문이 비워진 것과 다시 연 뒤 저장 본문이 돌아온 것까지 함께 기다린다.
+  - `FindReplaceVisibilityAndFocus`: Ctrl+H 뒤 초점이 바꾸기 칸이 아니라 찾기 칸이다. 두 칸이 모두 보여야 한다.
+  - `RuntimeMenuCommandsAndAcceleratorDispatch`: 미구현이라 회색이어야 했던 명령 9개(111, 114~117, 125~127, 131)가
+    켜져 있어야 한다. 이력 명령 뒤 초점은 이력 화면의 탭이다.
+- 변경(관측): `RestartRestoresPageUiState` 는 재시작한 창의 편집기·목록·분할 칸을 기다리는 동안 매번 다시 찾는다.
+  기대값은 그대로다. 앱은 창 제목을 자식 창보다 먼저 붙이므로, 한 번만 찾으면 빈 핸들을 끝까지 볼 수 있다.
+- 근거: 원본 `CardEditor.request_close` 는 편집기에 초점을 되돌리고 `show_find` 는 바꾸기를 열 때도 찾기 칸에 초점을
+  둔다. 이력 화면과 9개 명령은 앱에 연결됐다. 사용자 확인 = 2026-12-24 16:52 전용 봇 ask 응답 "원본대로 고침 (권장)".
+- 실패는 무슨 뜻인가: 이력 화면·찾기 막대·닫기 초점·메뉴 활성 중 해당 술어의 동작이 원본에서 벗어난 것이다.
+
+---
+
 # 시험 이식 대장 게이트 (check_test_port_register.py)
 
 `check_test_port_register.py` 는 시험 이식 대장의 **행 집합을 동결 manifest 에 묶는다.** baseline 블록은
