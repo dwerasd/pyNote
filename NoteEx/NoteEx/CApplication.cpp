@@ -743,11 +743,7 @@ struct CApplication::S_STATE : CMessageFilter
 			hInstance, pOwner, Token, _sWorkspaceId, _sDocumentId, sTitle, bFirstGeometry))
 		{
 			// 가져오기 대화 상자 중에 생긴 창(두 번째 실행의 파일 열기 등)도 입력을 받지 않는다.
-			if (pImportDialog)
-			{
-				pImportDialog->Block(Window->m_hWnd);
-				pImportDialog->Block(Window->DocumentListShell().Hwnd());
-			}
+			if (pImportDialog) { pImportDialog->Block(Window->m_hWnd); }
 			if (_pToken) { *_pToken = Token; }
 			return(true);
 		}
