@@ -233,11 +233,8 @@
 	<ClCompile Include="..\NoteEx\CTextEditorCommands.cpp" />
 	<ClCompile Include="harness\src\w5_find_test.cpp" />
 	<ClCompile Include="harness\src\w5_app_command_test.cpp" />
-<<<<<<< HEAD
 	<ClCompile Include="harness\src\w7_app_import_test.cpp" />
-=======
 	<ClCompile Include="harness\src\w6_app_history_test.cpp" />
->>>>>>> a0605b8 (변경 이력 화면을 문서 화면에 연결 [W6-history])
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
