@@ -1383,6 +1383,23 @@ TEST_CASE("W4 win key wheel scrolls lines and never browses",
 		REQUIRE(Fixture.CurrentRow() == 0);
 		REQUIRE(Fixture.Host().received(WM_MOUSEWHEEL));
 	}
+
+	// 진행 중인 탐색은 Win 키 휠이 건드리지 않는다 - 대기 카드와 잔여 각이 그대로다
+	// (원본은 수식키가 있으면 기본 휠 처리만 하고 돌아간다, card_stream.py 330~331).
+	send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE - WHEEL_TICK_ANGLE / 2);
+	const std::string sPending = Fixture.Pending();
+	REQUIRE(sPending != "-");
+	REQUIRE(Fixture.CurrentRow() == 1);
+	REQUIRE(Fixture.Remainder() == -WHEEL_TICK_ANGLE / 2);
+	{
+		C_MODIFIER_SCOPE Meta({ VK_LWIN });
+		send_wheel(Fixture.Hwnd(), -WHEEL_TICK_ANGLE);
+	}
+	REQUIRE(Fixture.Offset() == Expected(1.0));
+	REQUIRE(Fixture.Pending() == sPending);
+	REQUIRE(Fixture.CurrentRow() == 1);
+	REQUIRE(Fixture.Remainder() == -WHEEL_TICK_ANGLE / 2);
+	Fixture.Control().CancelPendingBrowse();
 }
 
 TEST_CASE("W4 page keys move by the whole rows that fit minus one in a scrolling list",
