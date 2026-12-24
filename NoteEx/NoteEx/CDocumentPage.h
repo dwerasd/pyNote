@@ -78,6 +78,8 @@ public:
 	void SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
 		d2d::C_D2D_BRUSH_CACHE* _pBrushCache, d2d::C_D2D_TEXT* _pText);
 	void SetDisplaySettings(const S_CARD_LIST_DISPLAY& _Display);
+	// 편집면 표시 설정(원본 apply_settings): 글꼴 이름(빈 값 = 지금 글꼴), 점 크기, 줄 간격 배수.
+	void SetEditorDisplaySettings(const std::wstring& _sFontFamily, int _nFontPointSize, double _dLineSpacing);
 	bool PreTranslateMessage(MSG* _pMessage);
 	bool Protect();
 	// 이탈 승인만(원본 card_editor.can_leave_editor) - 깨끗한 세션은 그대로 둔다. 창 닫기·앱 종료의

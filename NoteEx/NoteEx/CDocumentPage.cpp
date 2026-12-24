@@ -4,6 +4,7 @@
 // atlbase.h·atlapp.h 의 ::CreateEvent 호출이 식별자를 잃는다(실측 C3861/C2039).
 #include "CCardList.h"
 #include "CTextEditor.h"
+#include "CFindBar.h"
 
 #ifdef CreateEvent
 #undef CreateEvent
@@ -140,6 +141,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	C_CARD_LIST CardList;
 	// hEditor 는 이 컨트롤의 창 핸들이다.
 	C_TEXT_EDITOR Editor;
+	// hFind·hReplace 는 이 막대의 입력이다. 편집면을 가리키므로 편집면 뒤에 둔다.
+	C_FIND_BAR FindBar;
 	C_DOCUMENT_PAGE::LeavePrompt LeavePrompt;
 	C_DOCUMENT_PAGE::DragDeletePrompt DragDelete;
 	C_DOCUMENT_PAGE::ChangeNotifier Notifier;
@@ -634,12 +637,10 @@ bool C_DOCUMENT_PAGE::Init(
 	State.hHistory = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
 		WS_CHILD | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT,
 		0, 0, 1, 1, _hListHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_HISTORY), _hInstance, nullptr);
-	State.hFind = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-		WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
-		0, 0, 1, 1, _hEditorHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_FIND), _hInstance, nullptr);
-	State.hReplace = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-		WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
-		0, 0, 1, 1, _hEditorHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_REPLACE), _hInstance, nullptr);
+	const bool bFindBar = State.FindBar.Init(_hEditorHost, State.Editor, IDC_DOCUMENT_FIND, IDC_DOCUMENT_REPLACE);
+	State.hFind = bFindBar ? State.FindBar.FindHwnd() : nullptr;
+	State.hReplace = bFindBar ? State.FindBar.ReplaceHwnd() : nullptr;
+	State.FindBar.SetLayoutHandler([this]() { this->Layout(); });
 	RECT EditorRect{ 0, 0, 1, 1 };
 	State.hEditor = State.Editor.Create(_hEditorHost, EditorRect, nullptr,
 		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL, WS_EX_CLIENTEDGE,
@@ -815,7 +816,16 @@ void C_DOCUMENT_PAGE::SetDragDeletePrompt(DragDeletePrompt _Prompt)
 void C_DOCUMENT_PAGE::SetContextMenuExecutor(std::function<UINT(HMENU, POINT)> _Executor)
 {
 	// 컨트롤로 그대로 넘긴다 - 페이지는 스스로 설치하지 않고 셸만 이 함수를 부른다.
+	m_pState->Editor.SetContextMenuExecutor(_Executor);
 	m_pState->CardList.SetContextMenuExecutor(std::move(_Executor));
+}
+
+void C_DOCUMENT_PAGE::SetEditorDisplaySettings(const std::wstring& _sFontFamily, int _nFontPointSize,
+	double _dLineSpacing)
+{
+	// 원본 apply_settings 의 편집면 몫이다. 0 이하 줄 간격은 무시한다.
+	m_pState->Editor.SetEditorFont(_sFontFamily, _nFontPointSize);
+	m_pState->Editor.SetLineSpacing(_dLineSpacing);
 }
 
 void C_DOCUMENT_PAGE::SetDragRunner(
@@ -840,6 +850,12 @@ void C_DOCUMENT_PAGE::SetDisplaySettings(const S_CARD_LIST_DISPLAY& _Display)
 bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 {
 	if (!_pMessage || !m_pState->hEditor) { return(false); }
+	// 선택이 있는 Esc 는 선택만 푼다(원본 ShortcutOverride). 액셀러레이터(IDM_BACK)보다 먼저 받는다.
+	if (_pMessage->message == WM_KEYDOWN && _pMessage->hwnd == m_pState->hEditor &&
+		_pMessage->wParam == VK_ESCAPE && m_pState->Editor.CollapseSelection())
+	{
+		return(true);
+	}
 	if (_pMessage->message == WM_KEYDOWN && _pMessage->hwnd == m_pState->hEditor &&
 		_pMessage->wParam == VK_RETURN && (::GetKeyState(VK_CONTROL) & 0x8000))
 	{
@@ -987,6 +1003,7 @@ bool C_DOCUMENT_PAGE::Cleanup()
 		if (::IsWindow(*pWindow)) { ::DestroyWindow(*pWindow); }
 		*pWindow = nullptr;
 	}
+	if (m_pState->FindBar.IsWindow()) { m_pState->FindBar.DestroyWindow(); }
 	// 정리된 페이지가 창에 통지하면 이미 떼어진 자식 HWND 를 다시 읽게 된다.
 	m_pState->Notifier = {};
 	m_pState->bCleaned = true;
@@ -1025,11 +1042,13 @@ void C_DOCUMENT_PAGE::Layout()
 	const LONG nListHeight = (std::max)(1L, ListClient.bottom - nStripHeight);
 	::MoveWindow(m_pState->CardList.m_hWnd, 0, nStripHeight, ListClient.right, nListHeight, TRUE);
 	::MoveWindow(m_pState->hHistory, 0, nStripHeight, ListClient.right, nListHeight, TRUE);
-	const bool bFind = ::IsWindowVisible(m_pState->hFind) != FALSE;
-	const bool bReplace = ::IsWindowVisible(m_pState->hReplace) != FALSE;
 	int nTop = 0;
-	if (bFind) { ::MoveWindow(m_pState->hFind, 0, nTop, EditorClient.right, 26, TRUE); nTop += 28; }
-	if (bReplace) { ::MoveWindow(m_pState->hReplace, 0, nTop, EditorClient.right, 26, TRUE); nTop += 28; }
+	if (m_pState->FindBar.IsShown())
+	{
+		const int nBar = m_pState->FindBar.PreferredHeight();
+		::MoveWindow(m_pState->FindBar.m_hWnd, 0, 0, EditorClient.right, nBar, TRUE);
+		nTop = nBar + ::MulDiv(2, static_cast<int>(::GetDpiForWindow(m_pState->hEditorHost)), USER_DEFAULT_SCREEN_DPI);
+	}
 	::MoveWindow(m_pState->hEditor, 0, nTop, EditorClient.right,
 		(std::max)(1L, EditorClient.bottom - nTop), TRUE);
 }
@@ -1306,10 +1325,8 @@ void C_DOCUMENT_PAGE::ShowHistory()
 
 void C_DOCUMENT_PAGE::ShowFind(bool _bReplace)
 {
-	::ShowWindow(m_pState->hFind, SW_SHOW);
-	::ShowWindow(m_pState->hReplace, _bReplace ? SW_SHOW : SW_HIDE);
-	this->Layout();
-	::SetFocus(_bReplace ? m_pState->hReplace : m_pState->hFind);
+	// 막대가 배치 콜백으로 Layout 을 부른 뒤 찾기 입력에 포커스를 둔다(원본 show_find).
+	m_pState->FindBar.ShowFind(_bReplace);
 }
 
 HWND C_DOCUMENT_PAGE::CardListHwnd() const noexcept { return(m_pState->CardList.m_hWnd); }

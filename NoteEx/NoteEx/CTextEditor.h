@@ -62,6 +62,21 @@ using ContentChangedHandler = std::function<void(const S_TEXT_CHANGE&)>;
 using ImeReader = std::function<bool(HWND, LPARAM, S_IME_SNAPSHOT*)>;
 // 진행 중인 조합에 보내는 요청(CPS_COMPLETE·CPS_CANCEL).
 using ImeNotifier = std::function<void(HWND, DWORD)>;
+// 찾기·바꾸기 요청(원본 card_editor.py 의 find_requested 류 신호).
+enum class E_EDITOR_FIND_COMMAND { Find, Replace, Next, Previous };
+using EditorFindHandler = std::function<void(E_EDITOR_FIND_COMMAND)>;
+// 우클릭 메뉴를 띄우고 고른 번호를 돌려준다(0 = 취소). 기본값은 비어 있어 시험이 진짜 메뉴를 열지 않는다.
+using EditorMenuExecutor = std::function<UINT(HMENU, POINT)>;
+enum E_EDITOR_MENU : UINT
+{
+	EDITOR_MENU_UNDO = 1,
+	EDITOR_MENU_REDO,
+	EDITOR_MENU_CUT,
+	EDITOR_MENU_COPY,
+	EDITOR_MENU_PASTE,
+	EDITOR_MENU_DELETE,
+	EDITOR_MENU_SELECT_ALL,
+};
 
 class C_TEXT_EDITOR final : public CWindowImpl<C_TEXT_EDITOR>
 {
@@ -108,6 +123,28 @@ public:
 	bool PointFromPosition(std::size_t _nPosition, POINT* _pClientPx);
 	std::size_t PositionFromPoint(POINT _ClientPx);
 
+	// 아래는 CTextEditorCommands.cpp 에 있다(S3 [W5-find-view]).
+	void SetFindHandler(EditorFindHandler _Handler);
+	void SetContextMenuExecutor(EditorMenuExecutor _Executor);
+	// 찾으면 선택한다. 끝에 닿으면 반대편에서 다시 찾고, 없으면 커서가 처음(앞)·끝(뒤)에 남는다.
+	bool FindText(const std::wstring& _sText, bool _bBackwards, bool _bCaseSensitive);
+	bool ReplaceOne(const std::wstring& _sFind, const std::wstring& _sReplacement, bool _bCaseSensitive);
+	std::size_t ReplaceAll(const std::wstring& _sFind, const std::wstring& _sReplacement, bool _bCaseSensitive);
+	// 선택이 있으면 커서 쪽으로 접고 true.
+	bool CollapseSelection();
+	// Esc(선택)·F3·Ctrl+F/H·확대/축소 키. 처리했으면 true.
+	bool HandleCommandKey(UINT _nKey, bool _bControl, bool _bShift, bool _bAlt);
+	// 보기 설정은 본문 통지도 undo 단계도 만들지 않는다. 빈 글꼴 이름과 0 이하 크기는 지금 값을 둔다.
+	void SetEditorFont(const std::wstring& _sFamily, int _nPointSize);
+	bool SetLineSpacing(double _dMultiplier);
+	void Zoom(int _nSteps);
+	void ResetZoom();
+	void SetWrap(bool _bWrap);
+	bool Wrap() const noexcept;
+	int FontPointSize() const noexcept;
+	const std::wstring& FontFamily() const noexcept;
+	float HorizontalOffsetDip() const noexcept;
+
 	BEGIN_MSG_MAP(C_TEXT_EDITOR)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
 		MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
@@ -134,6 +171,9 @@ public:
 		MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
 		MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
 		MESSAGE_HANDLER(WM_VSCROLL, OnVScroll)
+		MESSAGE_HANDLER(WM_HSCROLL, OnHScroll)
+		MESSAGE_HANDLER(WM_MOUSEHWHEEL, OnMouseHWheel)
+		MESSAGE_HANDLER(WM_CONTEXTMENU, OnContextMenu)
 		MESSAGE_HANDLER(WM_PASTE, OnPaste)
 		MESSAGE_HANDLER(WM_COPY, OnCopy)
 		MESSAGE_HANDLER(WM_CUT, OnCut)
@@ -161,6 +201,8 @@ private:
 		Microsoft::WRL::ComPtr<IDWriteTextLayout> pLayout;
 		std::size_t nLines{ 1 };
 		bool bMeasured{ false };
+		// 가장 긴 줄의 폭(DIP). 줄 바꿈을 끈 화면의 가로 범위다.
+		float fWidth{ 0.0f };
 	};
 	struct S_LINE_POSITION
 	{
@@ -210,6 +252,16 @@ private:
 	LRESULT OnImeStartComposition(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnImeComposition(UINT, WPARAM, LPARAM _lParam, BOOL& _bHandled);
 	LRESULT OnImeEndComposition(UINT, WPARAM, LPARAM, BOOL& _bHandled);
+	LRESULT OnHScroll(UINT, WPARAM _wParam, LPARAM, BOOL&);
+	LRESULT OnMouseHWheel(UINT, WPARAM _wParam, LPARAM, BOOL&);
+	LRESULT OnContextMenu(UINT, WPARAM, LPARAM _lParam, BOOL& _bHandled);
+
+	void apply_font_(const std::wstring& _sFamily, int _nPointSize);
+	void view_changed_(bool _bScrollToCaret);
+	float max_scroll_x_() const;
+	void set_scroll_x_(float _fX);
+	void scroll_x_to_caret_();
+	void update_horizontal_bar_();
 
 	bool insert_(std::u16string_view _sText, pynote::core::text::E_EDIT_GROUPING _eGrouping,
 		E_TEXT_INPUT_SOURCE _eSource);
@@ -218,7 +270,8 @@ private:
 	void delete_forward_();
 	void delete_word_(bool _bForward);
 	// 버퍼를 바꾸는 모든 경로의 끝이다. 배치 캐시·스크롤·커서를 맞춘 뒤 핸들러를 정확히 한 번 부른다.
-	void apply_change_(const std::vector<pynote::core::text::S_EDIT_DELTA>& _Deltas, E_TEXT_INPUT_SOURCE _eSource);
+	void apply_change_(const std::vector<pynote::core::text::S_EDIT_DELTA>& _Deltas, E_TEXT_INPUT_SOURCE _eSource,
+		bool _bScrollToCaret = true);
 	void splice_(const pynote::core::text::S_EDIT_DELTA& _Delta);
 	void select_(std::size_t _nAnchor, std::size_t _nCursor, bool _bKeepPreferredX);
 	void refresh_view_(bool _bScrollToCaret);
@@ -354,4 +407,16 @@ private:
 	std::shared_ptr<std::atomic<C_TEXT_EDITOR*>> m_pUiaLiveness;
 	S_TEXT_EDITOR_FRAME m_Frame{};
 	std::function<void(ID2D1DeviceContext*)> m_FrameCapture;
+
+	// 보기 설정(S3). 글꼴 이름·크기 DIP 는 위 m_sFontFamily·m_fFontSizeDip 이 갖는다.
+	EditorFindHandler m_FindHandler;
+	EditorMenuExecutor m_MenuExecutor;
+	int m_nFontPointSize{ 11 };
+	// Ctrl+0 이 돌아가는 마지막 설정 크기.
+	int m_nBasePointSize{ 11 };
+	float m_fLineSpacing{ 1.0f };
+	bool m_bWrap{ true };
+	float m_fScrollX{ 0.0f };
+	bool m_bHorizontalBar{ false };
+	int m_nHWheel{ 0 };
 };

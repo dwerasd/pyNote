@@ -563,14 +563,14 @@ bool C_TEXT_EDITOR::PointFromPosition(std::size_t _nPosition, POINT* _pClientPx)
 	if (nRow < 0) { return(false); }
 	const float fMiddle = EDITOR_INSET_DIP + (static_cast<float>(nRow) + 0.5f) * fLine;
 	if (fMiddle >= fHeight) { return(false); }
-	_pClientPx->x = this->dip_to_px_(EDITOR_INSET_DIP + fX);
+	_pClientPx->x = this->dip_to_px_(EDITOR_INSET_DIP + fX - m_fScrollX);
 	_pClientPx->y = this->dip_to_px_(fMiddle);
 	return(true);
 }
 
 std::size_t C_TEXT_EDITOR::PositionFromPoint(POINT _ClientPx)
 {
-	const float fX = this->px_to_dip_(_ClientPx.x) - EDITOR_INSET_DIP;
+	const float fX = this->px_to_dip_(_ClientPx.x) - EDITOR_INSET_DIP + m_fScrollX;
 	const float fY = this->px_to_dip_(_ClientPx.y) - EDITOR_INSET_DIP;
 	// 위 여백과 창 위쪽은 첫 보이는 줄이다.
 	const long long nRow = (std::max)(0LL, static_cast<long long>(std::floor(fY / this->line_height_())));
@@ -600,6 +600,9 @@ LRESULT C_TEXT_EDITOR::OnCreate(UINT, WPARAM, LPARAM, BOOL& _bHandled)
 	m_bDoubleClicked = false;
 	m_nWheelLines = 0;
 	m_nWheelPages = 0;
+	m_nHWheel = 0;
+	m_fScrollX = 0.0f;
+	m_bHorizontalBar = false;
 	m_fLayoutWidth = 0.0f;
 	m_bCaretScrollPending = false;
 	m_Frame = S_TEXT_EDITOR_FRAME{};
@@ -796,6 +799,11 @@ LRESULT C_TEXT_EDITOR::OnChar(UINT, WPARAM _wParam, LPARAM, BOOL&)
 
 LRESULT C_TEXT_EDITOR::OnKeyDown(UINT, WPARAM _wParam, LPARAM, BOOL& _bHandled)
 {
+	// 찾기·확대 키는 자기가 화면을 맞춘다(확대는 커서를 따라가지 않는다).
+	if (this->HandleCommandKey(static_cast<UINT>(_wParam), key_down(VK_CONTROL), key_down(VK_SHIFT), key_down(VK_MENU)))
+	{
+		return(0);
+	}
 	if (!this->handle_key_(static_cast<UINT>(_wParam), key_down(VK_CONTROL), key_down(VK_SHIFT), key_down(VK_MENU)))
 	{
 		_bHandled = FALSE;
@@ -1211,7 +1219,8 @@ void C_TEXT_EDITOR::delete_word_(bool _bForward)
 	this->erase_(Range, E_EDIT_GROUPING::Block);
 }
 
-void C_TEXT_EDITOR::apply_change_(const std::vector<S_EDIT_DELTA>& _Deltas, E_TEXT_INPUT_SOURCE _eSource)
+void C_TEXT_EDITOR::apply_change_(const std::vector<S_EDIT_DELTA>& _Deltas, E_TEXT_INPUT_SOURCE _eSource,
+	bool _bScrollToCaret)
 {
 	if (_Deltas.empty()) { return; }
 	// 문단 번호가 밀리기 전에 옛 조합 배치를 버린다.
@@ -1224,7 +1233,7 @@ void C_TEXT_EDITOR::apply_change_(const std::vector<S_EDIT_DELTA>& _Deltas, E_TE
 	}
 	m_PreferredX.reset();
 	this->touch_preedit_();
-	this->refresh_view_(true);
+	this->refresh_view_(_bScrollToCaret);
 	// 핸들러는 LoadText·SetFocus 로 재진입할 수 있다. 여기 뒤에는 아무것도 하지 않는다.
 	if (m_Handler)
 	{
@@ -1275,7 +1284,11 @@ void C_TEXT_EDITOR::refresh_view_(bool _bScrollToCaret)
 		return;
 	}
 	this->ensure_counts_();
-	if (_bScrollToCaret) { this->scroll_to_caret_(); }
+	if (_bScrollToCaret)
+	{
+		this->scroll_to_caret_();
+		this->scroll_x_to_caret_();
+	}
 	this->clamp_top_();
 	this->update_scroll_bar_();
 	this->restart_caret_();
@@ -1481,12 +1494,13 @@ float C_TEXT_EDITOR::line_height_() const
 			const std::vector<DWRITE_LINE_METRICS> Lines = Sample.GetLineMetrics();
 			if (!Lines.empty())
 			{
-				m_fLineHeightDip = Lines.front().height;
-				m_fBaselineDip = Lines.front().baseline;
+				// 줄 간격은 줄 높이에 곱하고 글자는 늘어난 높이의 가운데에 둔다.
+				m_fLineHeightDip = Lines.front().height * m_fLineSpacing;
+				m_fBaselineDip = Lines.front().baseline + (m_fLineHeightDip - Lines.front().height) / 2.0f;
 			}
 		}
 	}
-	return(m_fLineHeightDip > 0.0f ? m_fLineHeightDip : std::ceil(m_fFontSizeDip * 4.0f / 3.0f));
+	return(m_fLineHeightDip > 0.0f ? m_fLineHeightDip : std::ceil(m_fFontSizeDip * 4.0f / 3.0f) * m_fLineSpacing);
 }
 
 float C_TEXT_EDITOR::client_width_dip_() const
@@ -1559,6 +1573,7 @@ void C_TEXT_EDITOR::invalidate_paragraph_(std::size_t _nParagraph) noexcept
 	if (Entry.pLayout) { --m_nLayouts; }
 	Entry.pLayout.Reset();
 	Entry.nLines = 1;
+	Entry.fWidth = 0.0f;
 	Entry.bMeasured = false;
 }
 
@@ -1646,6 +1661,7 @@ Microsoft::WRL::ComPtr<IDWriteTextLayout> C_TEXT_EDITOR::build_layout_(std::size
 	if (!Layout.IsValid()) { return(pLayout); }
 	pLayout = Layout.Get();
 	pLayout->SetIncrementalTabStop(EDITOR_TAB_STOP_DIP);
+	if (!m_bWrap) { pLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
 	const float fLine = this->line_height_();
 	pLayout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, fLine, m_fBaselineDip);
 	if (this->is_preedit_paragraph_(_nParagraph))
@@ -1664,7 +1680,11 @@ Microsoft::WRL::ComPtr<IDWriteTextLayout> C_TEXT_EDITOR::lay_out_(std::size_t _n
 	const auto pLayout = this->build_layout_(_nParagraph);
 	if (!pLayout) { return(pLayout); }
 	DWRITE_TEXT_METRICS Metrics{};
-	if (SUCCEEDED(pLayout->GetMetrics(&Metrics))) { Entry.nLines = (std::max<std::size_t>)(1, Metrics.lineCount); }
+	if (SUCCEEDED(pLayout->GetMetrics(&Metrics)))
+	{
+		Entry.nLines = (std::max<std::size_t>)(1, Metrics.lineCount);
+		Entry.fWidth = Metrics.widthIncludingTrailingWhitespace;
+	}
 	Entry.bMeasured = true;
 	if (_bKeep)
 	{
@@ -1682,6 +1702,7 @@ void C_TEXT_EDITOR::measure_(std::size_t _nParagraph, bool _bKeep)
 	if (m_Buffer.ParagraphLength(_nParagraph) == 0 && !this->is_preedit_paragraph_(_nParagraph))
 	{
 		Entry.nLines = 1;
+		Entry.fWidth = 0.0f;
 		Entry.bMeasured = true;
 		return;
 	}
@@ -1861,6 +1882,7 @@ void C_TEXT_EDITOR::clamp_top_()
 	const std::size_t nPage = static_cast<std::size_t>(this->PageLines());
 	const std::size_t nMax = nTotal > nPage ? nTotal - nPage : 0;
 	if (this->global_line_(S_LINE_POSITION{ m_nTopParagraph, m_nTopLine }) > nMax) { this->set_top_global_(nMax); }
+	m_fScrollX = (std::min)(m_fScrollX, this->max_scroll_x_());
 }
 
 void C_TEXT_EDITOR::scroll_by_(long long _nLines)
@@ -1886,6 +1908,95 @@ void C_TEXT_EDITOR::update_scroll_bar_()
 	Info.nPos = static_cast<int>((std::min<std::size_t>)(
 		this->global_line_(S_LINE_POSITION{ m_nTopParagraph, m_nTopLine }), INT_MAX));
 	::SetScrollInfo(this->m_hWnd, SB_VERT, &Info, TRUE);
+	this->update_horizontal_bar_();
+}
+
+// CEILING: 가로 범위는 배치해 본 문단 중 가장 넓은 폭이고 문단 수에 비례해 훑는다. 큰 문서는
+// 스크롤하며 넓어진다.
+float C_TEXT_EDITOR::max_scroll_x_() const
+{
+	if (m_bWrap || !this->m_hWnd) { return(0.0f); }
+	float fWidest = 0.0f;
+	for (const S_PARAGRAPH_LAYOUT& Entry : m_Paragraphs) { fWidest = (std::max)(fWidest, Entry.fWidth); }
+	return((std::max)(0.0f, fWidest + 2.0f * EDITOR_INSET_DIP - this->client_width_dip_()));
+}
+
+void C_TEXT_EDITOR::set_scroll_x_(float _fX)
+{
+	m_fScrollX = (std::clamp)(_fX, 0.0f, this->max_scroll_x_());
+	this->after_scroll_();
+}
+
+void C_TEXT_EDITOR::scroll_x_to_caret_()
+{
+	if (m_bWrap || !this->has_services_()) { return; }
+	const float fCaret = EDITOR_INSET_DIP + this->caret_x_();
+	const float fWidth = this->client_width_dip_();
+	if (fCaret - m_fScrollX < EDITOR_INSET_DIP) { m_fScrollX = fCaret - EDITOR_INSET_DIP; }
+	else if (fCaret - m_fScrollX > fWidth - EDITOR_INSET_DIP) { m_fScrollX = fCaret - fWidth + EDITOR_INSET_DIP; }
+	m_fScrollX = (std::clamp)(m_fScrollX, 0.0f, this->max_scroll_x_());
+}
+
+void C_TEXT_EDITOR::update_horizontal_bar_()
+{
+	if (!this->m_hWnd) { return; }
+	const bool bNeeded = !m_bWrap && this->has_services_() && this->has_area_() && this->max_scroll_x_() > 0.0f;
+	if (bNeeded != m_bHorizontalBar)
+	{
+		// ShowScrollBar 는 WM_SIZE 로 다시 들어온다. 표식을 먼저 바꿔 한 번만 바꾼다.
+		m_bHorizontalBar = bNeeded;
+		::ShowScrollBar(this->m_hWnd, SB_HORZ, bNeeded ? TRUE : FALSE);
+	}
+	if (!bNeeded) { return; }
+	RECT Client{};
+	::GetClientRect(this->m_hWnd, &Client);
+	SCROLLINFO Info{};
+	Info.cbSize = sizeof(Info);
+	Info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+	Info.nMin = 0;
+	Info.nMax = Client.right + this->dip_to_px_(this->max_scroll_x_()) - 1;
+	Info.nPage = static_cast<UINT>(Client.right);
+	Info.nPos = this->dip_to_px_(m_fScrollX);
+	::SetScrollInfo(this->m_hWnd, SB_HORZ, &Info, TRUE);
+}
+
+LRESULT C_TEXT_EDITOR::OnHScroll(UINT, WPARAM _wParam, LPARAM, BOOL&)
+{
+	constexpr float STEP_DIP = 20.0f;
+	const float fPage = this->client_width_dip_();
+	switch (LOWORD(_wParam))
+	{
+	case SB_LINELEFT: this->set_scroll_x_(m_fScrollX - STEP_DIP); break;
+	case SB_LINERIGHT: this->set_scroll_x_(m_fScrollX + STEP_DIP); break;
+	case SB_PAGELEFT: this->set_scroll_x_(m_fScrollX - fPage); break;
+	case SB_PAGERIGHT: this->set_scroll_x_(m_fScrollX + fPage); break;
+	case SB_LEFT: this->set_scroll_x_(0.0f); break;
+	case SB_RIGHT: this->set_scroll_x_(this->max_scroll_x_()); break;
+	case SB_THUMBTRACK:
+	case SB_THUMBPOSITION:
+	{
+		SCROLLINFO Info{};
+		Info.cbSize = sizeof(Info);
+		Info.fMask = SIF_TRACKPOS;
+		if (::GetScrollInfo(this->m_hWnd, SB_HORZ, &Info) != FALSE)
+		{
+			this->set_scroll_x_(this->px_to_dip_(Info.nTrackPos));
+		}
+		break;
+	}
+	default: break;
+	}
+	return(0);
+}
+
+LRESULT C_TEXT_EDITOR::OnMouseHWheel(UINT, WPARAM _wParam, LPARAM, BOOL&)
+{
+	// 한 눈금은 60 DIP 다. 오른쪽이 양수다.
+	m_nHWheel += GET_WHEEL_DELTA_WPARAM(_wParam);
+	const int nNotches = m_nHWheel / WHEEL_DELTA;
+	m_nHWheel %= WHEEL_DELTA;
+	if (nNotches != 0) { this->set_scroll_x_(m_fScrollX + 60.0f * static_cast<float>(nNotches)); }
+	return(0);
 }
 
 std::size_t C_TEXT_EDITOR::page_step_() const
@@ -2098,7 +2209,7 @@ void C_TEXT_EDITOR::draw_(ID2D1DeviceContext* _pDc)
 	{
 		const auto pLayout = this->layout_for_(i);
 		if (!pLayout) { break; }
-		const D2D1_POINT_2F Origin = D2D1::Point2F(EDITOR_INSET_DIP, fTop);
+		const D2D1_POINT_2F Origin = D2D1::Point2F(EDITOR_INSET_DIP - m_fScrollX, fTop);
 		_pDc->DrawTextLayout(Origin, pLayout.Get(), pText, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 		this->draw_selection_(_pDc, pLayout.Get(), i, Origin, pHighlight, pHighlightText);
 		if (i == nCaretParagraph && m_bFocused && m_bCaretOn)
@@ -2112,8 +2223,8 @@ void C_TEXT_EDITOR::draw_(ID2D1DeviceContext* _pDc)
 			if (fCaretTop + 0.5f >= EDITOR_INSET_DIP && fCaretTop < fHeight)
 			{
 				const float fPixel = 96.0f / static_cast<float>(m_nDpi);
-				_pDc->FillRectangle(D2D1::RectF(EDITOR_INSET_DIP + fX, fCaretTop,
-					EDITOR_INSET_DIP + fX + fPixel, fCaretTop + fLine), pText);
+				_pDc->FillRectangle(D2D1::RectF(Origin.x + fX, fCaretTop,
+					Origin.x + fX + fPixel, fCaretTop + fLine), pText);
 				m_Frame.bCaretDrawn = true;
 			}
 		}
