@@ -131,6 +131,10 @@ namespace pynote::harness
 		// 가져오기의 "파일 선택" 대역이다. PickOwners 는 선택 상자를 부른 창(대화 상자)이다.
 		std::optional<std::wstring> sPickedImportFile;
 		std::vector<HWND> PickOwners;
+		// 이력 화면의 복구 확인 상자 답과 실패 알림 본문.
+		bool bHistoryRestoreAnswer{ true };
+		int nHistoryRestoreAsks{ 0 };
+		std::vector<std::wstring> HistoryFailures;
 
 	private:
 		S_APPLICATION_SERVICES services_();

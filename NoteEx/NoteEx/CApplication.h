@@ -68,6 +68,9 @@ struct S_APPLICATION_SERVICES
 	C_DOCUMENT_PAGE::LeavePrompt AskLeave;
 	// 이 항목만 예외다 - 비면 페이지의 기본 대화상자가 열리므로 시험은 반드시 채운다.
 	C_DOCUMENT_PAGE::DragDeletePrompt AskDragDelete;
+	// 이력 화면의 복구 확인 상자와 복구 실패 알림. 비면 복구 단추는 아무것도 하지 않는다.
+	C_DOCUMENT_PAGE::HistoryRestoreConfirm AskHistoryRestore;
+	C_DOCUMENT_PAGE::HistoryFailureNotice ShowHistoryFailure;
 	std::function<UINT(HMENU, POINT)> TrackContextMenu;
 	std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> RunDrag;
 	std::function<void(HWND _hParent)> ShowAbout;

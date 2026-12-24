@@ -529,13 +529,15 @@ TEST_CASE("PLAN-W5-0007 back button without a session is left to default handlin
 	::SetFocus(Fixture.List());
 	REQUIRE(Fixture.MouseBack() == 0);
 	REQUIRE(::GetFocus() == Fixture.Editor());
+	REQUIRE(::IsWindowVisible(Fixture.Editor()));
 	// 닫기가 돌았다면 목록 포커스 단계가 이력 화면을 걷으므로, 이력 화면이 그대로면 기본 처리다.
 	Fixture.Page().ShowHistory();
 	REQUIRE(Fixture.MouseBack() == 0);
 	REQUIRE(Fixture.Page().IsHistoryVisible());
 	REQUIRE_FALSE(Fixture.Page().HasSession());
 	REQUIRE(Fixture.Prompts() == 0);
-	REQUIRE(::IsWindowVisible(Fixture.Editor()));
+	// 원본 mode_stack 은 편집면까지 이력 화면으로 바꾼다.
+	REQUIRE_FALSE(::IsWindowVisible(Fixture.Editor()));
 }
 
 // 대응 원본: tests/ui/test_card_editor.py::test_back_button_on_dirty_editor_runs_leave_gate

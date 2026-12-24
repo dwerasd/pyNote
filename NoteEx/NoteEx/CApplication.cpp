@@ -3,6 +3,7 @@
 
 #include "CChangeBus.h"
 #include "CDocumentListShell.h"
+#include "CHistoryView.h"
 #include "CMain.h"
 #include "CSearchDialog.h"
 #include "CThreadModalGuard.h"
@@ -178,6 +179,8 @@ S_APPLICATION_SERVICES ProductionServices()
 			nChoice == IDNO ? C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Discard :
 			C_DOCUMENT_PAGE::E_LEAVE_CHOICE::Cancel);
 	};
+	Services.AskHistoryRestore = MakeHistoryRestoreConfirm();
+	Services.ShowHistoryFailure = MakeHistoryFailureNotice();
 	// TPM_RETURNCMD 는 WM_COMMAND 라우팅을 아예 건너뛰고, 목록이 좌 press 에서 잡은 캡처가
 	// 살아 있으면 팝업이 즉시 닫히므로 먼저 캡처를 놓는다. 소유 창을 목록 HWND 로 줄 수 없다 -
 	// 실행기 시그니처가 (HMENU, POINT) 고정이다.

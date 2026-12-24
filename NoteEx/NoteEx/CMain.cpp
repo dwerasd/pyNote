@@ -427,6 +427,9 @@ bool C_MAIN::open_page_()
 			const auto& Show = m_pApplication->Services().ShowMessage;
 			if (Show) { Show(this->m_hWnd, _sTitle, _sText, MB_ICONERROR); }
 		});
+	// 이력 화면의 복구 확인 상자와 실패 알림.
+	m_DocumentPage.SetHistoryBoxes(
+		m_pApplication->Services().AskHistoryRestore, m_pApplication->Services().ShowHistoryFailure);
 	return(true);
 }
 
@@ -870,6 +873,14 @@ LRESULT C_MAIN::OnBack(WORD, WORD, HWND, BOOL&)
 	// 원본 back_action(Esc·Alt+Left) -> _focus_card_list. 카드 목록 명령과 같은 처분이다.
 	m_DocumentPage.BackToList();
 	this->refresh_save_state_();
+	return(0);
+}
+
+LRESULT C_MAIN::OnThemeChange(UINT _uMessage, WPARAM, LPARAM, BOOL& _bHandled)
+{
+	// 시스템 색·테마 통지는 최상위 창만 받으므로 페이지 자식에 넘긴다.
+	m_DocumentPage.ForwardThemeChange(_uMessage);
+	_bHandled = FALSE;
 	return(0);
 }
 

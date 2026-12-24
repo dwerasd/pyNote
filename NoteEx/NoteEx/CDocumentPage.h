@@ -35,6 +35,7 @@ namespace pynote::core::storage { class C_DATABASE; class C_REPOSITORIES; }
 // 이 파일을 읽는 모든 TU 로 번지지 않는다(W3 시험 TU 의 CreateEvent 순서 계약 보호).
 class C_CARD_LIST;
 class C_TEXT_EDITOR;
+class C_HISTORY_VIEW;
 struct S_CARD_LIST_DISPLAY;
 namespace d2d { class C_D2D_DEVICE; class C_D2D_BRUSH_CACHE; class C_D2D_TEXT; }
 
@@ -55,6 +56,9 @@ public:
 	using DropErrorReporter = std::function<void(HWND, const std::wstring&, const std::wstring&)>;
 	// 시험 관측 자리: RevealCard 호출(대상 카드)을 행을 옮기기 전에 알린다.
 	using RevealObserver = std::function<void(const std::string&)>;
+	// 이력 화면의 복구 확인 상자와 복구 실패 알림(창, 제목, 본문). 기본값이 없다 - 셸이 건다.
+	using HistoryRestoreConfirm = std::function<bool(HWND, const std::wstring&, const std::wstring&)>;
+	using HistoryFailureNotice = std::function<void(HWND, const std::wstring&, const std::wstring&)>;
 
 	C_DOCUMENT_PAGE();
 	~C_DOCUMENT_PAGE();
@@ -80,6 +84,9 @@ public:
 	void SetDragRunner(std::function<HRESULT(IDataObject*, IDropSource*, DWORD, DWORD*)> _Runner);
 	void SetDropErrorReporter(DropErrorReporter _Reporter);
 	void SetRevealObserver(RevealObserver _Observer);
+	void SetHistoryBoxes(HistoryRestoreConfirm _Confirm, HistoryFailureNotice _Notice);
+	// 최상위 창만 받는 시스템 색·테마 통지를 목록·편집면·이력 화면에 넘긴다.
+	void ForwardThemeChange(UINT _uMessage);
 	// 아래 둘은 Init 앞에 불러야 첫 프레임부터 그려진다. 서비스가 없으면 목록은
 	// 그리지만 않고 행·메시지·Enter·스크롤은 그대로 동작한다.
 	void SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
@@ -149,6 +156,7 @@ public:
 	// 컨트롤 자체 API(스크롤 오프셋·프레임 관측)에 닿는 자리다.
 	C_CARD_LIST& CardList() const noexcept;
 	C_TEXT_EDITOR& Editor() const noexcept;
+	C_HISTORY_VIEW& History() const noexcept;
 	HWND EditorHwnd() const noexcept;
 	HWND FindHwnd() const noexcept;
 	HWND ReplaceHwnd() const noexcept;

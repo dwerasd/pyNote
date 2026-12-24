@@ -249,6 +249,15 @@ namespace pynote::harness
 			return(LeaveChoice);
 		};
 		Services.AskDragDelete = [](HWND) { return(C_DOCUMENT_PAGE::E_DRAG_DELETE_CHOICE::Cancel); };
+		Services.AskHistoryRestore = [this](HWND, const std::wstring&, const std::wstring&)
+		{
+			++nHistoryRestoreAsks;
+			return(bHistoryRestoreAnswer);
+		};
+		Services.ShowHistoryFailure = [this](HWND, const std::wstring&, const std::wstring& _sText)
+		{
+			HistoryFailures.push_back(_sText);
+		};
 		Services.TrackContextMenu = [](HMENU, POINT) { return(0U); };
 		Services.RunDrag = [](IDataObject*, IDropSource*, DWORD, DWORD* _pEffect)
 		{

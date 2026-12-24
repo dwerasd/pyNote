@@ -638,14 +638,14 @@ TEST_CASE("PLAN-W4-0006 sort and source filter combos expose recency position ca
 	::GetWindowTextW(Page.TrashButtonHwnd(), TrashLabel, static_cast<int>(std::size(TrashLabel)));
 	REQUIRE(std::wstring(TrashLabel) == L"카드 휴지통");
 
-	// hListHost 의 직계 자식은 정확히 이 다섯 - 원본의 4개 폐지 위젯 부재 단언의 쌍둥이다
+	// hListHost 의 직계 자식은 정확히 이 넷(이력 화면은 두 pane 위에 얹힌다) - 원본의 4개 폐지 위젯 부재 단언의 쌍둥이다
 	// (findChild(...) is None 이 아니라 열거로 부재를 확인한다).
 	const std::vector<S_CHILD_INFO> Children = direct_children(Fixture.ListHostHwnd());
-	REQUIRE(Children.size() == 5);
+	REQUIRE(Children.size() == 4);
 	std::set<UINT> Ids;
 	for (const S_CHILD_INFO& Child : Children) { Ids.insert(Child.nId); }
-	REQUIRE(Ids == std::set<UINT>{ IDC_DOCUMENT_CARD_LIST, IDC_DOCUMENT_HISTORY,
-		IDC_DOCUMENT_SORT_COMBO, IDC_DOCUMENT_SOURCE_FILTER, IDC_DOCUMENT_TRASH_BUTTON });
+	REQUIRE(Ids == std::set<UINT>{ IDC_DOCUMENT_CARD_LIST, IDC_DOCUMENT_SORT_COMBO,
+		IDC_DOCUMENT_SOURCE_FILTER, IDC_DOCUMENT_TRASH_BUTTON });
 	for (const S_CHILD_INFO& Child : Children)
 	{
 		if (Child.nId == IDC_DOCUMENT_SORT_COMBO || Child.nId == IDC_DOCUMENT_SOURCE_FILTER)

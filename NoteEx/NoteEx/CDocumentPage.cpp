@@ -11,6 +11,7 @@
 #endif
 
 #include "Resource.h"
+#include "CHistoryView.h"
 #include "CThreadModalGuard.h"
 #include "pynote/core/application/card_service.h"
 #include "pynote/core/application/draft_coordinator.h"
@@ -93,6 +94,17 @@ namespace
 			std::chrono::system_clock::now().time_since_epoch()).count());
 	}
 
+	// 원본 HistoryService 의 id_factory 기본값 str(uuid.uuid4()) 와 같은 모양이다.
+	std::string new_uuid()
+	{
+		GUID Id{};
+		wchar_t Text[39]{};
+		if (FAILED(::CoCreateGuid(&Id)) || !::StringFromGUID2(Id, Text, 39)) { return(std::string{}); }
+		std::wstring sId(Text + 1, 36);
+		::CharLowerBuffW(sId.data(), static_cast<DWORD>(sId.size()));
+		return(utf8(std::move(sId)));
+	}
+
 	// 부록 A-1 순서 그대로다(index = enum order) - S5 정렬 콤보의 유일한 사실 출처.
 	int sort_combo_index(domain::E_CARD_LIST_SORT_MODE _eMode) noexcept
 	{
@@ -162,7 +174,9 @@ struct C_DOCUMENT_PAGE::S_STATE
 	HWND hEditor{};
 	HWND hFind{};
 	HWND hReplace{};
-	HWND hHistory{};
+	// 원본 DocumentPage 의 history_service 와 history 다. 화면은 두 pane 의 공통 부모 위에 얹는다.
+	std::unique_ptr<app::C_HISTORY_SERVICE> HistoryService;
+	C_HISTORY_VIEW History;
 	// S5 정렬/출처 필터/휴지통 스트립과 카드 목록 소유 tooltips 창(spec §3.1.1/§3.2.8).
 	HWND hSortCombo{};
 	HWND hSourceFilter{};
@@ -284,6 +298,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 		else { CardList.OnProjectionChanged(); }
 		// 리셋 뒤 - 원본의 넷째, 별도 set_reconstruction_unavailable_ids 호출과 같다.
 		CardList.SetReconstructionUnavailableIds(std::move(ReconstructionUnavailable));
+		// 원본 history.refresh() 자리. 숨은 동안의 변화는 ShowHistory 의 갱신이 대신한다.
+		if (pOwner->IsHistoryVisible()) { History.Refresh(); }
 		return(true);
 	}
 
@@ -293,8 +309,8 @@ struct C_DOCUMENT_PAGE::S_STATE
 	{
 		if (!sCurrentCardId) { return; }
 		// 원본과 같은 reveal_card 한 자리로 모은다 - 대기 중 휠 탐색 취소와 앵커 이동까지
-		// 포함된다.
-		pOwner->RevealCard(*sCurrentCardId);
+		// 포함된다. 원본 _card_connected: 필터에 가려 행이 없으면 이력 대상만 이 카드로 바꾼다.
+		if (!pOwner->RevealCard(*sCurrentCardId)) { History.SetCard(*sCurrentCardId); }
 	}
 
 	// 기동 복구 처분의 W3 자리(원본 app.py:893 _resolve_startup_recovery → main_window.py:994
@@ -493,15 +509,12 @@ struct C_DOCUMENT_PAGE::S_STATE
 		CardList.PostDeferred([hTarget]() { ::SetFocus(hTarget); });
 	}
 
-	// 원본 show_cards: 이력 화면에서 카드 화면으로 돌아온다. 포커스는 옮기지 않는다.
+	// 원본 show_cards: 이력 화면에서 카드 화면(두 pane)으로 돌아온다. 포커스는 호출부가 둔다.
 	void show_cards_()
 	{
-		::ShowWindow(hHistory, SW_HIDE);
-		::ShowWindow(CardList.m_hWnd, SW_SHOW);
-		// S5: 이력 화면에서 카드 화면으로 돌아오면 스트립도 함께 되돌아온다(spec §3.1.4).
-		::ShowWindow(hSortCombo, SW_SHOW);
-		::ShowWindow(hSourceFilter, SW_SHOW);
-		::ShowWindow(hTrashButton, SW_SHOW);
+		::ShowWindow(History.Hwnd(), SW_HIDE);
+		::ShowWindow(hListHost, SW_SHOW);
+		::ShowWindow(hEditorHost, SW_SHOW);
 	}
 
 	// 편집면에 얹는 페이지 몫이다 - 마우스 뒤로 버튼(원본 mousePressEvent)과 조합 상태의 전달
@@ -740,7 +753,7 @@ bool C_DOCUMENT_PAGE::Init(
 	// 원본 set_drag_body_provider(self._body_for_drag)(document_page.py:209).
 	State.CardList.SetDragBodyProvider([&State](const std::string& _sCardId)
 		{ return(State.body_for_drag_(_sCardId)); });
-	// S5 정렬/출처 필터/휴지통 스트립 - hListHost 의 자식이다(CardList/hHistory 와 같은
+	// S5 정렬/출처 필터/휴지통 스트립 - hListHost 의 자식이다(CardList 와 같은
 	// 자리, spec §3.1.1). 높이는 일부러 넉넉하다 - CBS_DROPDOWNLIST 의 높이 인자는 열린
 	// 드롭다운의 최대 폭이지 닫힌 상자만이 아니다(spec §3.1.3). Layout() 이 실제 위치를
 	// 잡는다.
@@ -756,9 +769,11 @@ bool C_DOCUMENT_PAGE::Init(
 		WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
 		0, 0, 1, 1, _hListHost,
 		reinterpret_cast<HMENU>(IDC_DOCUMENT_TRASH_BUTTON), _hInstance, nullptr);
-	State.hHistory = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
-		WS_CHILD | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT,
-		0, 0, 1, 1, _hListHost, reinterpret_cast<HMENU>(IDC_DOCUMENT_HISTORY), _hInstance, nullptr);
+	// 원본은 작업 화면 전체를 이력 화면으로 바꾼다 - 두 pane 의 공통 부모 아래에 둔다.
+	State.HistoryService = std::make_unique<app::C_HISTORY_SERVICE>(_Database, _Repositories, &now_us, &new_uuid);
+	// pane 이 각각 최상위 창인 구성(공통 부모 없음)에는 이력 화면을 두지 않는다.
+	const HWND hCommon = ::GetParent(_hListHost);
+	const bool bHistory = !hCommon || State.History.Create(_hInstance, hCommon, *State.HistoryService, _Database);
 	const bool bFindBar = State.FindBar.Init(_hEditorHost, State.Editor, IDC_DOCUMENT_FIND, IDC_DOCUMENT_REPLACE);
 	State.hFind = bFindBar ? State.FindBar.FindHwnd() : nullptr;
 	State.hReplace = bFindBar ? State.FindBar.ReplaceHwnd() : nullptr;
@@ -777,7 +792,7 @@ bool C_DOCUMENT_PAGE::Init(
 	State.hTooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr,
 		TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, _hListHost, nullptr, _hInstance, nullptr);
 	if (!State.hSortCombo || !State.hSourceFilter || !State.hTrashButton ||
-		!State.hHistory || !State.hFind || !State.hReplace || !State.hEditor ||
+		!bHistory || !State.hFind || !State.hReplace || !State.hEditor ||
 		// hListHost 는 CMain 이 만든 장수 pane 이다 - 이 컨트롤들의 WM_COMMAND 를 가로챌
 		// 서브클래스는 페이지가 직접 건다(spec §3.1.5). 재-Init 에서 다시 걸어도 무해하다
 		// (SetWindowSubclass 가 참조 데이터를 그 자리에서 갱신한다).
@@ -794,6 +809,19 @@ bool C_DOCUMENT_PAGE::Init(
 		this->Cleanup();
 		return(false);
 	}
+	// 앞 문서가 이력 화면에서 끝났으면 pane 이 숨어 있다. 이력 화면 객체는 다시 쓰므로 앞 문서의
+	// 카드를 비운다(원본은 문서마다 새 HistoryView 다).
+	::ShowWindow(_hListHost, SW_SHOW);
+	::ShowWindow(_hEditorHost, SW_SHOW);
+	State.History.SetPendingCard(std::string{});
+	State.History.SetDocument(State.sDocumentId);
+	State.History.SetDestructivePreflight(MakeHistoryLeavePreflight(*this));
+	// 원본 _card_restored: 목록을 다시 읽고 변경을 알린다. 편집기 세션은 다시 읽지 않는다.
+	State.History.SetCardRestored([&State](const domain::S_CARD&)
+		{
+			State.refresh_cards();
+			State.notify_change();
+		});
 	// 항목 순서는 부록 A-1/A-2 그대로다(index = enum order, 기본 선택은 둘 다 0).
 	for (const wchar_t* pItem : { L"최근 활동순", L"현재 문서 순서", L"최초 기록 순서" })
 	{
@@ -970,6 +998,20 @@ void C_DOCUMENT_PAGE::SetRevealObserver(RevealObserver _Observer)
 	m_pState->Revealed = std::move(_Observer);
 }
 
+void C_DOCUMENT_PAGE::SetHistoryBoxes(HistoryRestoreConfirm _Confirm, HistoryFailureNotice _Notice)
+{
+	m_pState->History.SetRestoreConfirm(std::move(_Confirm));
+	m_pState->History.SetFailureNotice(std::move(_Notice));
+}
+
+void C_DOCUMENT_PAGE::ForwardThemeChange(UINT _uMessage)
+{
+	for (const HWND hChild : { m_pState->CardList.m_hWnd, m_pState->hEditor, m_pState->History.Hwnd() })
+	{
+		if (::IsWindow(hChild)) { ::SendMessageW(hChild, _uMessage, 0, 0); }
+	}
+}
+
 void C_DOCUMENT_PAGE::SetRenderServices(d2d::C_D2D_DEVICE* _pDevice,
 	d2d::C_D2D_BRUSH_CACHE* _pBrushCache, d2d::C_D2D_TEXT* _pText)
 {
@@ -985,6 +1027,8 @@ void C_DOCUMENT_PAGE::SetDisplaySettings(const S_CARD_LIST_DISPLAY& _Display)
 bool C_DOCUMENT_PAGE::PreTranslateMessage(MSG* _pMessage)
 {
 	if (!_pMessage || !m_pState->hEditor) { return(false); }
+	// 이력 화면의 Tab 순환과 목록 복사는 이력 화면이 받는다(보이지 않으면 아무것도 소비하지 않는다).
+	if (m_pState->History.PreTranslateMessage(_pMessage)) { return(true); }
 	// 선택이 있는 Esc 는 선택만 푼다(원본 ShortcutOverride). 액셀러레이터(IDM_BACK)보다 먼저 받는다.
 	if (_pMessage->message == WM_KEYDOWN && _pMessage->hwnd == m_pState->hEditor &&
 		_pMessage->wParam == VK_ESCAPE && m_pState->Editor.CollapseSelection())
@@ -1141,8 +1185,9 @@ bool C_DOCUMENT_PAGE::Cleanup()
 		::RemoveWindowSubclass(m_pState->hListHost, &S_STATE::ListHostSubclass, 2);
 	}
 	if (m_pState->CardList.IsWindow()) { m_pState->CardList.DestroyWindow(); }
+	m_pState->History.Destroy();
 	HWND* Windows[] = { &m_pState->hSortCombo, &m_pState->hSourceFilter,
-		&m_pState->hTrashButton, &m_pState->hTooltip, &m_pState->hHistory,
+		&m_pState->hTrashButton, &m_pState->hTooltip,
 		&m_pState->hFind, &m_pState->hReplace, &m_pState->hEditor };
 	for (HWND* pWindow : Windows)
 	{
@@ -1187,7 +1232,18 @@ void C_DOCUMENT_PAGE::Layout()
 	// (std::max)(1L, ...) 관용구와 같다(spec §3.1.3).
 	const LONG nListHeight = (std::max)(1L, ListClient.bottom - nStripHeight);
 	::MoveWindow(m_pState->CardList.m_hWnd, 0, nStripHeight, ListClient.right, nListHeight, TRUE);
-	::MoveWindow(m_pState->hHistory, 0, nStripHeight, ListClient.right, nListHeight, TRUE);
+	// 이력 화면은 두 pane 을 합친 자리를 덮는다.
+	if (const HWND hHistory = m_pState->History.Hwnd())
+	{
+		RECT Area{};
+		RECT EditorArea{};
+		::GetWindowRect(m_pState->hListHost, &Area);
+		::GetWindowRect(m_pState->hEditorHost, &EditorArea);
+		::UnionRect(&Area, &Area, &EditorArea);
+		::MapWindowPoints(nullptr, ::GetParent(hHistory), reinterpret_cast<POINT*>(&Area), 2);
+		::SetWindowPos(hHistory, HWND_TOP, Area.left, Area.top,
+			Area.right - Area.left, Area.bottom - Area.top, SWP_NOACTIVATE);
+	}
 	int nTop = 0;
 	if (m_pState->FindBar.IsShown())
 	{
@@ -1467,7 +1523,8 @@ bool C_DOCUMENT_PAGE::RevealCreatedCard(const std::string& _sCardId)
 	// CEILING: 원본 Qt 는 카드 화면에서 마지막에 포커스를 가졌던 위젯으로 옮긴다 - 페이지가 그것을
 	// 적어 두지 않으므로 늘 편집면이다.
 	const HWND hFocus = ::GetFocus();
-	const bool bInHistory = hFocus && (hFocus == m_pState->hHistory || ::IsChild(m_pState->hHistory, hFocus));
+	const HWND hHistory = m_pState->History.Hwnd();
+	const bool bInHistory = hFocus && (hFocus == hHistory || ::IsChild(hHistory, hFocus));
 	m_pState->show_cards_();
 	if (bInHistory) { ::SetFocus(m_pState->hEditor); }
 	return(this->RevealCard(_sCardId));
@@ -1495,6 +1552,8 @@ bool C_DOCUMENT_PAGE::Save()
 	const auto Result = m_pState->pSaveCoordinator->Save(*m_pState->sDraftId);
 	if (Result.eOutcome != app::E_SAVE_OUTCOME::Saved && Result.eOutcome != app::E_SAVE_OUTCOME::Unchanged)
 	{
+		// 원본 save_conflict -> history.show_save_conflict: 화면은 바꾸지 않고 비교 영역만 채운다.
+		if (Result.Conflict) { m_pState->History.ShowSaveConflict(*Result.Conflict); }
 		// 원본은 카드 저장 실패만 latch 한다(card_editor.py:137~139).
 		m_pState->bCardSaveFailed = true;
 		return(false);
@@ -1529,18 +1588,26 @@ void C_DOCUMENT_PAGE::FocusCardList()
 
 void C_DOCUMENT_PAGE::ShowHistory()
 {
-	::ShowWindow(m_pState->CardList.m_hWnd, SW_HIDE);
-	::ShowWindow(m_pState->hHistory, SW_SHOW);
-	// S5: 원본은 mode_stack 전체를 바꿔치기해 스트립이 화면에서 통째로 사라진다 - 네이티브
-	// 는 같은 pane 을 공유하므로 명시로 숨긴다(spec §3.1.4, investigation risk 2).
-	::ShowWindow(m_pState->hSortCombo, SW_HIDE);
-	::ShowWindow(m_pState->hSourceFilter, SW_HIDE);
-	::ShowWindow(m_pState->hTrashButton, SW_HIDE);
-	::SetFocus(m_pState->hHistory);
+	auto& State = *m_pState;
+	const HWND hHistory = State.History.Hwnd();
+	if (!hHistory) { return; }
+	// 원본 _selection_changed: 현재 카드가 이력 대상이다(없으면 앞의 대상을 둔다). 이력 화면이 보이는
+	// 동안에는 목록이 숨어 현재가 바뀌지 않으므로 보이는 때 한 번 넘긴다.
+	if (const auto& sCurrent = State.Projection->CurrentCardId()) { State.History.SetPendingCard(*sCurrent); }
+	State.History.Refresh();
+	const HWND hFocus = ::GetFocus();
+	const bool bWorkspaceFocus = ::IsChild(State.hListHost, hFocus) || ::IsChild(State.hEditorHost, hFocus);
+	::ShowWindow(State.hListHost, SW_HIDE);
+	::ShowWindow(State.hEditorHost, SW_HIDE);
+	::ShowWindow(hHistory, SW_SHOW);
+	// 원본 QStackedWidget: 포커스가 가려지는 화면에 있었으면 새 화면으로 옮긴다.
+	if (bWorkspaceFocus) { State.History.FocusFirst(); }
 }
 
 void C_DOCUMENT_PAGE::ShowFind(bool _bReplace)
 {
+	// 원본의 Ctrl+F·H 는 편집면의 키 처리라 이력 화면에서는 아무 일도 없다.
+	if (this->IsHistoryVisible()) { return; }
 	// 막대가 배치 콜백으로 Layout 을 부른 뒤 찾기 입력에 포커스를 둔다(원본 show_find).
 	m_pState->FindBar.ShowFind(_bReplace);
 }
@@ -1548,10 +1615,11 @@ void C_DOCUMENT_PAGE::ShowFind(bool _bReplace)
 HWND C_DOCUMENT_PAGE::CardListHwnd() const noexcept { return(m_pState->CardList.m_hWnd); }
 C_CARD_LIST& C_DOCUMENT_PAGE::CardList() const noexcept { return(m_pState->CardList); }
 C_TEXT_EDITOR& C_DOCUMENT_PAGE::Editor() const noexcept { return(m_pState->Editor); }
+C_HISTORY_VIEW& C_DOCUMENT_PAGE::History() const noexcept { return(m_pState->History); }
 HWND C_DOCUMENT_PAGE::EditorHwnd() const noexcept { return(m_pState->hEditor); }
 HWND C_DOCUMENT_PAGE::FindHwnd() const noexcept { return(m_pState->hFind); }
 HWND C_DOCUMENT_PAGE::ReplaceHwnd() const noexcept { return(m_pState->hReplace); }
-HWND C_DOCUMENT_PAGE::HistoryHwnd() const noexcept { return(m_pState->hHistory); }
+HWND C_DOCUMENT_PAGE::HistoryHwnd() const noexcept { return(m_pState->History.Hwnd()); }
 HWND C_DOCUMENT_PAGE::SortComboHwnd() const noexcept { return(m_pState->hSortCombo); }
 HWND C_DOCUMENT_PAGE::SourceFilterHwnd() const noexcept { return(m_pState->hSourceFilter); }
 HWND C_DOCUMENT_PAGE::TrashButtonHwnd() const noexcept { return(m_pState->hTrashButton); }
@@ -1591,7 +1659,7 @@ std::optional<domain::E_CARD_SOURCE> C_DOCUMENT_PAGE::SourceFilter() const noexc
 }
 bool C_DOCUMENT_PAGE::IsHistoryVisible() const noexcept
 {
-	return(m_pState->hHistory && ::IsWindowVisible(m_pState->hHistory));
+	return(m_pState->History.Hwnd() && ::IsWindowVisible(m_pState->History.Hwnd()));
 }
 bool C_DOCUMENT_PAGE::HasSession() const noexcept
 {
